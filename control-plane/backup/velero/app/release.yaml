@@ -39,6 +39,7 @@ spec:
     snapshotsEnabled: false
     deployNodeAgent: false
     configuration:
+      features: EnableCSI
       restoreOnlyMode: false
       defaultVolumesToFsBackup: false
       backupStorageLocation:
