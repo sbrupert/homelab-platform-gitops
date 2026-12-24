@@ -52,7 +52,7 @@ data:
         resources: [events]
         verbs: [get, list, watch]
       - apiGroups: [apps]
-        resources: [deployments, statefulsets, daemonsets, replicasets]
+        resources: [deployments, statefulsets, replicasets]
         verbs: [get, list, watch, create, update, patch, delete]
       - apiGroups: [apps]
         resources: [deployments/scale, statefulsets/scale, replicasets/scale]
