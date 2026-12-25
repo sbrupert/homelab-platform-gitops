@@ -1,0 +1,21 @@
+# Intentionally unreferenced during the sealed bootstrap.
+# Enable this patch via the existing Cilium Kustomize root in the same
+# approved Git change that enables infrastructure-openbao-ingress.
+- op: add
+  path: /spec/listeners/-
+  value:
+    name: secrets-tls
+    hostname: secrets.svc.int.sbrtech.xyz
+    port: 443
+    protocol: TLS
+    tls:
+      mode: Passthrough
+    allowedRoutes:
+      kinds:
+        - group: gateway.networking.k8s.io
+          kind: TLSRoute
+      namespaces:
+        from: Selector
+        selector:
+          matchLabels:
+            kubernetes.io/metadata.name: openbao

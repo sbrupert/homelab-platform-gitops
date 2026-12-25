@@ -1,0 +1,16 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: TLSRoute
+metadata:
+  name: openbao
+  namespace: openbao
+spec:
+  parentRefs:
+    - name: internal
+      namespace: platform-networking
+      sectionName: secrets-tls
+  hostnames:
+    - secrets.svc.int.sbrtech.xyz
+  rules:
+    - backendRefs:
+        - name: openbao-active
+          port: 8200
