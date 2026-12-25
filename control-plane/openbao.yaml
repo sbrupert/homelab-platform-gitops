@@ -85,16 +85,30 @@ spec:
     name: flux-system
   healthChecks:
     - apiVersion: gateway.networking.k8s.io/v1
+      kind: Gateway
+      name: internal-tls
+      namespace: platform-networking
+    - apiVersion: gateway.networking.k8s.io/v1
       kind: TLSRoute
       name: openbao
       namespace: openbao
   healthCheckExprs:
     - apiVersion: gateway.networking.k8s.io/v1
+      kind: Gateway
+      current: >-
+        has(status.conditions) &&
+        ['Accepted', 'Programmed'].all(t,
+          status.conditions.exists(c,
+            c.type == t && c.status == 'True' &&
+            c.observedGeneration == metadata.generation
+          )
+        )
+    - apiVersion: gateway.networking.k8s.io/v1
       kind: TLSRoute
       current: >-
         has(status.parents) &&
         status.parents.exists(p,
-          p.parentRef.name == 'internal' &&
+          p.parentRef.name == 'internal-tls' &&
           p.parentRef.namespace == 'platform-networking' &&
           p.parentRef.sectionName == 'secrets-tls' &&
           p.conditions.exists(c,

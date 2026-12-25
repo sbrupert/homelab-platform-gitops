@@ -5,7 +5,7 @@ metadata:
   namespace: openbao
 spec:
   parentRefs:
-    - name: internal
+    - name: internal-tls
       namespace: platform-networking
       sectionName: secrets-tls
   hostnames:

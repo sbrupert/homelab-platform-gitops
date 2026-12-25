@@ -16,4 +16,5 @@ spec:
         operator: In
         values:
           - internal
+          - internal-tls
           - public

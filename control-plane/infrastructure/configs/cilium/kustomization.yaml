@@ -7,6 +7,7 @@ resources:
   - peer-config.yaml
   - platform-networking-ns.yaml
   - internal-gateway.yaml
+  - internal-tls-gateway.yaml
   - public-gateway.yaml
   - tenant-control-plane-advertisement.yaml
   - tenant-control-plane-vips.yaml
