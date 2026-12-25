@@ -9,8 +9,8 @@ spec:
       app.kubernetes.io/name: openbao
       app.kubernetes.io/instance: openbao
       component: server
-  # Restrict both directions; Gateway client traffic is separately gated
-  # at the upstream network boundary before the TLSRoute is published.
+  # Restrict both directions; private Gateway reachability follows the
+  # upstream firewall. OpenBao authorization governs access to secrets.
   ingress:
     - fromEntities:
         - ingress

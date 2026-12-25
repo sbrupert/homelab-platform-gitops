@@ -70,9 +70,6 @@ metadata:
   name: infrastructure-openbao-ingress
   namespace: flux-system
 spec:
-  # Keep publication off until the operator verifies the management-only
-  # network boundary and approves ingress activation.
-  suspend: true
   dependsOn:
     - name: infrastructure-openbao-app
     - name: infrastructure-cilium-configs

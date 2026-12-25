@@ -169,6 +169,7 @@ spec:
               tls_cert_file = "/openbao/tls/tls.crt"
               tls_key_file = "/openbao/tls/tls.key"
               tls_min_version = "tls12"
+              tls_auto_reload = true
             }
             storage "raft" {
               path = "/openbao/data"
