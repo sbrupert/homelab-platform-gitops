@@ -1,0 +1,19 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: openbao
+  namespace: openbao
+spec:
+  interval: 1h
+  url: oci://ghcr.io/openbao/charts/openbao
+  # Official chart 0.30.9, immutable artifact.
+  ref:
+    digest: sha256:f8a78f055decfc97b53b7a1fa791ba7126b32024bc6b6ad252f5cb0ac72ba63e
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy
+  verify:
+    provider: cosign
+    matchOIDCIdentity:
+      - issuer: '^https://token\.actions\.githubusercontent\.com$'
+        subject: '^https://github\.com/openbao/openbao-helm/\.github/workflows/release-chart\.yml@refs/heads/main$'

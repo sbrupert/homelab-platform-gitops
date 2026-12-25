@@ -4,3 +4,4 @@ resources:
   - infrastructure.yaml
   - backup.yaml
   - crossplane.yaml
+  - openbao.yaml

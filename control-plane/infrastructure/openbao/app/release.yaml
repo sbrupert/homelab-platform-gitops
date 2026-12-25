@@ -1,0 +1,195 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: openbao
+  namespace: openbao
+spec:
+  interval: 30m
+  timeout: 10m
+  releaseName: openbao
+  targetNamespace: openbao
+  chartRef:
+    kind: OCIRepository
+    name: openbao
+  # Manual Shamir unseal is a separate operator operation. Waiting for Pod
+  # readiness here would cause sealed bootstrap or a new voter to fail Helm.
+  install:
+    disableWait: true
+    disableTakeOwnership: true
+    strategy:
+      name: RetryOnFailure
+      retryInterval: 5m
+  upgrade:
+    disableWait: true
+    disableTakeOwnership: true
+    strategy:
+      name: RetryOnFailure
+      retryInterval: 5m
+  test:
+    enable: false
+  driftDetection:
+    mode: enabled
+  postRenderers:
+    - kustomize:
+        patches:
+          # The chart's default status probe bypasses certificate validation.
+          # Verify the listener's certificate and hostname even on loopback.
+          - target:
+              kind: StatefulSet
+              name: openbao
+            patch: |-
+              - op: replace
+                path: /spec/template/spec/containers/0/readinessProbe/exec/command
+                value: ["/bin/sh", "-ec", "bao status"]
+  values:
+    global:
+      tlsDisable: false
+    injector:
+      enabled: false
+    csi:
+      enabled: false
+    # The UI is served by OpenBao on the existing API listener.
+    # Do not create an additional UI Service.
+    ui:
+      enabled: false
+    snapshotAgent:
+      enabled: false
+    server:
+      enabled: true
+      image:
+        registry: quay.io
+        repository: openbao/openbao
+        tag: 2.7.4@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908
+        pullPolicy: IfNotPresent
+      updateStrategyType: OnDelete
+      podManagementPolicy: Parallel
+      logFormat: json
+      resources:
+        requests:
+          cpu: 250m
+          memory: 512Mi
+        limits:
+          memory: 1Gi
+      ingress:
+        enabled: false
+      authDelegator:
+        enabled: false
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: ""
+      tolerations: []
+      affinity: |
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: openbao
+                  app.kubernetes.io/instance: openbao
+                  component: server
+              topologyKey: kubernetes.io/hostname
+      serviceAccount:
+        create: true
+        createSecret: false
+        serviceDiscovery:
+          enabled: true
+      networkPolicy:
+        enabled: false
+      hostNetwork: false
+      extraEnvironmentVars:
+        BAO_TLS_SERVER_NAME: secrets.svc.int.sbrtech.xyz
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: tls
+          secret:
+            secretName: openbao-listener-tls
+            defaultMode: 0440
+      volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: tls
+          mountPath: /openbao/tls
+          readOnly: true
+      statefulSet:
+        securityContext:
+          pod:
+            runAsNonRoot: true
+            runAsUser: 100
+            runAsGroup: 1000
+            fsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          container:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+      readinessProbe:
+        enabled: true
+      livenessProbe:
+        enabled: false
+      service:
+        type: ClusterIP
+        publishNotReadyAddresses: false
+        active:
+          enabled: true
+        standby:
+          enabled: true
+      dataStorage:
+        enabled: true
+        mountPath: /openbao/data
+        size: 10Gi
+        storageClass: fast-block
+        accessMode: ReadWriteOnce
+      auditStorage:
+        enabled: false
+      persistentVolumeClaimRetentionPolicy:
+        whenDeleted: Retain
+        whenScaled: Retain
+      dev:
+        enabled: false
+      standalone:
+        enabled: false
+      ha:
+        enabled: true
+        replicas: 1
+        apiAddr: https://secrets.svc.int.sbrtech.xyz
+        clusterAddr: https://$(HOSTNAME).openbao-internal.openbao.svc.cluster.local:8201
+        disruptionBudget:
+          enabled: true
+          maxUnavailable: 0
+        raft:
+          enabled: true
+          setNodeId: true
+          config: |
+            ui = true
+            listener "tcp" {
+              address = "[::]:8200"
+              cluster_address = "[::]:8201"
+              tls_cert_file = "/openbao/tls/tls.crt"
+              tls_key_file = "/openbao/tls/tls.key"
+              tls_min_version = "tls12"
+              tls_auto_reload = true
+            }
+            storage "raft" {
+              path = "/openbao/data"
+              retry_join {
+                leader_api_addr = "https://openbao-0.openbao-internal.openbao.svc.cluster.local:8200"
+                leader_tls_servername = "secrets.svc.int.sbrtech.xyz"
+              }
+              retry_join {
+                leader_api_addr = "https://openbao-1.openbao-internal.openbao.svc.cluster.local:8200"
+                leader_tls_servername = "secrets.svc.int.sbrtech.xyz"
+              }
+              retry_join {
+                leader_api_addr = "https://openbao-2.openbao-internal.openbao.svc.cluster.local:8200"
+                leader_tls_servername = "secrets.svc.int.sbrtech.xyz"
+              }
+            }
+            service_registration "kubernetes" {}
+            audit "file" "stdout" {
+              options {
+                file_path = "stdout"
+                log_raw = "false"
+              }
+            }

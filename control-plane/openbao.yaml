@@ -1,0 +1,108 @@
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: infrastructure-openbao-prerequisites
+  namespace: flux-system
+spec:
+  dependsOn:
+    - name: infrastructure-controllers
+    - name: infrastructure-cert-manager-configs
+    - name: infrastructure-truenas-csi
+    - name: infrastructure-cilium-configs
+  interval: 10m
+  retryInterval: 1m
+  timeout: 10m
+  path: ./control-plane/infrastructure/openbao/prerequisites
+  prune: false
+  deletionPolicy: Orphan
+  wait: false
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  healthChecks:
+    - apiVersion: cert-manager.io/v1
+      kind: Certificate
+      name: openbao-listener-tls
+      namespace: openbao
+  healthCheckExprs:
+    - apiVersion: cert-manager.io/v1
+      kind: Certificate
+      current: >-
+        has(status.conditions) &&
+        status.conditions.exists(c,
+          c.type == 'Ready' && c.status == 'True' &&
+          c.observedGeneration == metadata.generation
+        )
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: infrastructure-openbao-app
+  namespace: flux-system
+spec:
+  dependsOn:
+    - name: infrastructure-openbao-prerequisites
+  interval: 10m
+  retryInterval: 1m
+  timeout: 15m
+  path: ./control-plane/infrastructure/openbao/app
+  prune: false
+  deletionPolicy: Orphan
+  # A sealed server is intentionally not Pod Ready. Helm does not wait for
+  # that state; the operator verifies initialization, unseal and API health.
+  wait: false
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  healthChecks:
+    - apiVersion: source.toolkit.fluxcd.io/v1
+      kind: OCIRepository
+      name: openbao
+      namespace: openbao
+    - apiVersion: helm.toolkit.fluxcd.io/v2
+      kind: HelmRelease
+      name: openbao
+      namespace: openbao
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: infrastructure-openbao-ingress
+  namespace: flux-system
+spec:
+  dependsOn:
+    - name: infrastructure-openbao-app
+    - name: infrastructure-cilium-configs
+    - name: infrastructure-external-dns
+  interval: 10m
+  retryInterval: 1m
+  timeout: 5m
+  path: ./control-plane/infrastructure/openbao/ingress
+  prune: true
+  wait: false
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  healthChecks:
+    - apiVersion: gateway.networking.k8s.io/v1
+      kind: TLSRoute
+      name: openbao
+      namespace: openbao
+  healthCheckExprs:
+    - apiVersion: gateway.networking.k8s.io/v1
+      kind: TLSRoute
+      current: >-
+        has(status.parents) &&
+        status.parents.exists(p,
+          p.parentRef.name == 'internal' &&
+          p.parentRef.namespace == 'platform-networking' &&
+          p.parentRef.sectionName == 'secrets-tls' &&
+          p.conditions.exists(c,
+            c.type == 'Accepted' && c.status == 'True' &&
+            c.observedGeneration == metadata.generation
+          ) &&
+          p.conditions.exists(c,
+            c.type == 'ResolvedRefs' && c.status == 'True' &&
+            c.observedGeneration == metadata.generation
+          )
+        )
