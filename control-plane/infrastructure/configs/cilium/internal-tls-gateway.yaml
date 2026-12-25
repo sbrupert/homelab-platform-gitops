@@ -1,0 +1,26 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: internal-tls
+  namespace: platform-networking
+  labels:
+    gateway.sbrtech.xyz/exposure: internal
+spec:
+  gatewayClassName: cilium
+  # Keep TLS passthrough on its own VIP to avoid overlapping HTTPS listeners.
+  listeners:
+    - name: secrets-tls
+      hostname: secrets.svc.int.sbrtech.xyz
+      port: 443
+      protocol: TLS
+      tls:
+        mode: Passthrough
+      allowedRoutes:
+        kinds:
+          - group: gateway.networking.k8s.io
+            kind: TLSRoute
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              kubernetes.io/metadata.name: openbao
