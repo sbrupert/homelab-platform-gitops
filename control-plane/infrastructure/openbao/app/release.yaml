@@ -48,6 +48,8 @@ spec:
       enabled: false
     csi:
       enabled: false
+    # The UI is served by OpenBao on the existing API listener.
+    # Do not create an additional UI Service.
     ui:
       enabled: false
     snapshotAgent:
@@ -160,7 +162,7 @@ spec:
           enabled: true
           setNodeId: true
           config: |
-            ui = false
+            ui = true
             listener "tcp" {
               address = "[::]:8200"
               cluster_address = "[::]:8201"
