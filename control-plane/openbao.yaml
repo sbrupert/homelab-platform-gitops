@@ -71,7 +71,7 @@ metadata:
   namespace: flux-system
 spec:
   # Keep publication off until the operator verifies the management-only
-  # network boundary and approves the matching Gateway listener change.
+  # network boundary and approves ingress activation.
   suspend: true
   dependsOn:
     - name: infrastructure-openbao-app
