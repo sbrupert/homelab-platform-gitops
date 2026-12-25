@@ -1,0 +1,51 @@
+# Gateway API v1.6.1 Standard is the required version for Cilium v1.20.2.
+# Deliver the seven required upstream CRDs before enabling Cilium Gateway API.
+# Pin the release commit so an independent upstream change cannot drift the APIs.
+apiVersion: config.projectsveltos.io/v1beta1
+kind: ClusterProfile
+metadata:
+  name: platform-gateway-api-crds
+spec:
+  clusterSelector:
+    matchLabels:
+      platform.sbrtech.xyz/networking: managed-cilium
+  syncMode: Continuous
+  # Retain API definitions when the profile stops matching; removing CRDs can
+  # destroy stored resources. Never remove policyRefs as routine rollback.
+  stopMatchingBehavior: LeavePolicies
+  policyRefs:
+    - deploymentType: Remote
+      force: false
+      remoteURL:
+        template: false
+        url: https://raw.githubusercontent.com/kubernetes-sigs/gateway-api/8bb74df00e56ec8f944d48c25e6c1c9c2f6848e3/config/crd/standard/gateway.networking.k8s.io_gatewayclasses.yaml
+    - deploymentType: Remote
+      force: false
+      remoteURL:
+        template: false
+        url: https://raw.githubusercontent.com/kubernetes-sigs/gateway-api/8bb74df00e56ec8f944d48c25e6c1c9c2f6848e3/config/crd/standard/gateway.networking.k8s.io_gateways.yaml
+    - deploymentType: Remote
+      force: false
+      remoteURL:
+        template: false
+        url: https://raw.githubusercontent.com/kubernetes-sigs/gateway-api/8bb74df00e56ec8f944d48c25e6c1c9c2f6848e3/config/crd/standard/gateway.networking.k8s.io_httproutes.yaml
+    - deploymentType: Remote
+      force: false
+      remoteURL:
+        template: false
+        url: https://raw.githubusercontent.com/kubernetes-sigs/gateway-api/8bb74df00e56ec8f944d48c25e6c1c9c2f6848e3/config/crd/standard/gateway.networking.k8s.io_grpcroutes.yaml
+    - deploymentType: Remote
+      force: false
+      remoteURL:
+        template: false
+        url: https://raw.githubusercontent.com/kubernetes-sigs/gateway-api/8bb74df00e56ec8f944d48c25e6c1c9c2f6848e3/config/crd/standard/gateway.networking.k8s.io_backendtlspolicies.yaml
+    - deploymentType: Remote
+      force: false
+      remoteURL:
+        template: false
+        url: https://raw.githubusercontent.com/kubernetes-sigs/gateway-api/8bb74df00e56ec8f944d48c25e6c1c9c2f6848e3/config/crd/standard/gateway.networking.k8s.io_referencegrants.yaml
+    - deploymentType: Remote
+      force: false
+      remoteURL:
+        template: false
+        url: https://raw.githubusercontent.com/kubernetes-sigs/gateway-api/8bb74df00e56ec8f944d48c25e6c1c9c2f6848e3/config/crd/standard/gateway.networking.k8s.io_tlsroutes.yaml
