@@ -25,3 +25,10 @@ spec:
     strategy:
       name: RetryOnFailure
       retryInterval: 5m
+  values:
+    provider:
+      # Applies when Crossplane initializes a new default policy. The existing
+      # policy is explicitly reconciled by the OpenBao activation stage.
+      defaultActivations:
+        - "*.opentofu.m.upbound.io"
+        - "*.opentofu.upbound.io"

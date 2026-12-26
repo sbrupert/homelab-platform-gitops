@@ -1,0 +1,22 @@
+apiVersion: apiextensions.crossplane.io/v1alpha1
+kind: ManagedResourceActivationPolicy
+metadata:
+  name: default
+spec:
+  # Crossplane's Helm init argument only creates the default policy when
+  # absent. Preserve both already-active OpenTofu API groups explicitly.
+  activate:
+    - "*.opentofu.m.upbound.io"
+    - "*.opentofu.upbound.io"
+---
+apiVersion: apiextensions.crossplane.io/v1alpha1
+kind: ManagedResourceActivationPolicy
+metadata:
+  name: openbao-config
+spec:
+  # SafeStart: activate only the namespaced APIs used by platform config
+  # and the next Transit proof, not every Vault-compatible resource.
+  activate:
+    - mounts.vault.vault.m.upbound.io
+    - policies.vault.vault.m.upbound.io
+    - secretbackendkeys.transit.vault.m.upbound.io

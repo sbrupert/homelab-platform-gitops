@@ -1,0 +1,9 @@
+apiVersion: pkg.crossplane.io/v1
+kind: Provider
+metadata:
+  name: provider-vault
+spec:
+  # v4.1.2 multi-platform OCI index; package declares SafeStart.
+  package: xpkg.upbound.io/upbound/provider-vault@sha256:37fe977b923dfd7750d8ed6f74571bdd5c0106063bfb8ebaa9d15fd44fdc4c21
+  runtimeConfigRef:
+    name: provider-vault-config

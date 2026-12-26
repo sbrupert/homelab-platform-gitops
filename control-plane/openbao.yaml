@@ -120,3 +120,105 @@ spec:
             c.observedGeneration == metadata.generation
           )
         )
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: infrastructure-openbao-config-activation
+  namespace: flux-system
+spec:
+  dependsOn:
+    - name: infrastructure-crossplane
+  interval: 10m
+  retryInterval: 1m
+  timeout: 5m
+  path: ./control-plane/infrastructure/openbao/config/activation
+  # Do not remove API activation policy automatically.
+  prune: false
+  deletionPolicy: Orphan
+  wait: false
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: infrastructure-openbao-config-provider
+  namespace: flux-system
+spec:
+  dependsOn:
+    - name: infrastructure-openbao-config-activation
+  interval: 10m
+  retryInterval: 1m
+  timeout: 15m
+  path: ./control-plane/infrastructure/openbao/config/provider
+  # Removing a provider with active MRs is not a safe rollback.
+  prune: false
+  deletionPolicy: Orphan
+  wait: false
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  healthChecks:
+    - apiVersion: pkg.crossplane.io/v1
+      kind: Provider
+      name: provider-vault
+    - apiVersion: apiextensions.k8s.io/v1
+      kind: CustomResourceDefinition
+      name: providerconfigs.vault.m.upbound.io
+    - apiVersion: apiextensions.k8s.io/v1
+      kind: CustomResourceDefinition
+      name: mounts.vault.vault.m.upbound.io
+    - apiVersion: apiextensions.k8s.io/v1
+      kind: CustomResourceDefinition
+      name: policies.vault.vault.m.upbound.io
+    - apiVersion: apiextensions.k8s.io/v1
+      kind: CustomResourceDefinition
+      name: secretbackendkeys.transit.vault.m.upbound.io
+  healthCheckExprs:
+    - apiVersion: pkg.crossplane.io/v1
+      kind: Provider
+      current: >-
+        !has(metadata.deletionTimestamp) &&
+        has(status.conditions) &&
+        status.conditions.exists(c, c.type == 'Installed' && c.status == 'True') &&
+        status.conditions.exists(c, c.type == 'Healthy' && c.status == 'True')
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: infrastructure-openbao-config
+  namespace: flux-system
+spec:
+  dependsOn:
+    - name: infrastructure-openbao-config-provider
+    - name: infrastructure-openbao-app
+  interval: 10m
+  retryInterval: 1m
+  timeout: 10m
+  path: ./control-plane/infrastructure/openbao/config/resources
+  # Data-bearing engines are retained even if manifests are removed.
+  prune: false
+  deletionPolicy: Orphan
+  wait: false
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  healthChecks:
+    - apiVersion: vault.vault.m.upbound.io/v1alpha1
+      kind: Mount
+      name: platform-kv
+      namespace: openbao-config
+    - apiVersion: vault.vault.m.upbound.io/v1alpha1
+      kind: Mount
+      name: platform-transit
+      namespace: openbao-config
+  healthCheckExprs:
+    - apiVersion: vault.vault.m.upbound.io/v1alpha1
+      kind: Mount
+      current: >-
+        !has(metadata.deletionTimestamp) &&
+        has(status.conditions) &&
+        status.conditions.exists(c, c.type == 'Ready' && c.status == 'True') &&
+        status.conditions.exists(c, c.type == 'Synced' && c.status == 'True')
