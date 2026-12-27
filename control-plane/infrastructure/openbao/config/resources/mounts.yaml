@@ -1,0 +1,41 @@
+apiVersion: vault.vault.m.upbound.io/v1alpha1
+kind: Mount
+metadata:
+  name: platform-kv
+  namespace: openbao-config
+  annotations:
+    crossplane.io/external-name: kv
+spec:
+  managementPolicies:
+    - Observe
+    - Create
+    - Update
+  providerConfigRef:
+    kind: ProviderConfig
+    name: platform
+  forProvider:
+    path: kv
+    type: kv
+    options:
+      version: "2"
+    description: Platform credentials
+---
+apiVersion: vault.vault.m.upbound.io/v1alpha1
+kind: Mount
+metadata:
+  name: platform-transit
+  namespace: openbao-config
+  annotations:
+    crossplane.io/external-name: transit
+spec:
+  managementPolicies:
+    - Observe
+    - Create
+    - Update
+  providerConfigRef:
+    kind: ProviderConfig
+    name: platform
+  forProvider:
+    path: transit
+    type: transit
+    description: Platform state encryption

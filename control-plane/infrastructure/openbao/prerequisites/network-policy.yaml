@@ -29,6 +29,16 @@ spec:
               protocol: TCP
             - port: "8201"
               protocol: TCP
+    # The configuration controller uses the active service directly, verifies
+    # the existing listener certificate, and does not need the Gateway.
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: crossplane-system
+            k8s:io.cilium.k8s.policy.serviceaccount: provider-vault-config
+      toPorts:
+        - ports:
+            - port: "8200"
+              protocol: TCP
   egress:
     - toEndpoints:
         - matchLabels:
