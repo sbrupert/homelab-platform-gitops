@@ -26,6 +26,9 @@ spec:
   values:
     installCRDs: true
     leaderElect: true
+    # TokenRequest is granted per designated service account, not cluster-wide.
+    rbac:
+      serviceAccountTokenCreate: false
     livenessProbe:
       enabled: true
     readinessProbe:
