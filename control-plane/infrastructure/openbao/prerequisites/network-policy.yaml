@@ -70,3 +70,17 @@ spec:
               protocol: TCP
             - port: "6443"
               protocol: TCP
+    # Kubernetes authentication of tenant identities uses TokenReview against
+    # the hosted Kamaji API servers in their management-plane namespaces.
+    - toEndpoints:
+        - matchLabels:
+            k8s:kamaji.clastix.io/component: deployment
+          matchExpressions:
+            - key: k8s:kamaji.clastix.io/name
+              operator: Exists
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: Exists
+      toPorts:
+        - ports:
+            - port: "6443"
+              protocol: TCP
