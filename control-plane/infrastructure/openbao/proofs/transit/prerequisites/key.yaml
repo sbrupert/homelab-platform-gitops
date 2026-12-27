@@ -6,7 +6,7 @@ metadata:
   annotations:
     crossplane.io/external-name: transit/keys/workspace-proof-01
 spec:
-  # Preserve the key and prior versions even if the proof is removed.
+  # Preserve through normal reconciliation; only explicit operator retirement deletes the test key.
   managementPolicies: [Observe, Create, Update]
   providerConfigRef:
     kind: ProviderConfig

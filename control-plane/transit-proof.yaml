@@ -12,7 +12,7 @@ spec:
   retryInterval: 1m
   timeout: 10m
   path: ./control-plane/infrastructure/openbao/proofs/transit/prerequisites
-  # Explicit cleanup only; the retained key and encrypted state outlive the proof.
+  # Explicit cleanup only; prevent implicit state/key deletion during reconciliation.
   prune: false
   deletionPolicy: Orphan
   wait: false

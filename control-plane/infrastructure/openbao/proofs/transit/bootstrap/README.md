@@ -61,12 +61,27 @@ Older Transit versions must remain available for retained backups.
 
 A failed proof must not cause pruning, key deletion, a broad token, plaintext fallback
 or shared-provider mutation. Stop and review. The proof Kustomizations orphan resources
-on removal and the managed resources omit Delete. For approved cleanup, suspend the
-proof stages through Git first, remove synthetic Workspace and issuer/generator,
-disable only the proof issuance and revoke proof tokens, retain the key and encrypted
-state until backup retention permits explicit retirement, and review restoration of the
-baseline config-controller policy without disturbing core mounts. Never delete the
-platform namespace or Transit mount. Existing ESO token-request narrowing is a
-separate enduring security setting; changing it back requires review.
+on removal and the managed resources omit Delete: test the retained lifecycle without
+allowing accidental deletion. Once verification passes and disposable cleanup is
+authorized, deliberately retire the entire synthetic test:
+
+1. Suspend the proof stages through Git and wait for reconciliation to stop. Verify
+   the exact proof names, no other dependents, and that the proof never held real data.
+2. Remove the Workspace, ExternalSecret and generator; disable only proof issuance,
+   revoke proof tokens, and remove the proof Kubernetes/token roles and policies.
+3. Delete both synthetic backend state Secrets and the proof Kubernetes resources.
+   Remove the key MR before changing its OpenBao key configuration. The operator
+   enables deletion on **only** `platform/transit/keys/workspace-proof-01` and deletes
+   that specific key. The controller remains unable to enable deletion.
+4. Restore the baseline config-controller policy without disturbing core mounts.
+   Remove all proof-specific Git manifests and verify no proof objects or active
+   credentials remain. Keep the ESO TokenRequest narrowing and core OpenBao configuration.
+
+Synthetic state/key retirement is intentional; there is no requirement to keep the
+test recoverable until backup expiration. An older cluster backup may contain the
+now-retired synthetic ciphertext or auth metadata; do not restore or reuse them.
+This exception applies only to the disposable proof. Preserve actual Workspace keys
+and state versions for the lifetime of their retained backups. Never delete the
+platform namespace, Transit mount, unrelated state, or backup archives.
 
 No actual workload or production secret is part of this proof.
