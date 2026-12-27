@@ -7,6 +7,9 @@ metadata:
     gateway.sbrtech.xyz/exposure: internal
 spec:
   gatewayClassName: cilium
+  addresses:
+    - type: IPAddress
+      value: 10.80.32.2
   # Keep TLS passthrough on its own VIP to avoid overlapping HTTPS listeners.
   listeners:
     - name: secrets-tls

@@ -10,6 +10,9 @@ metadata:
     cert-manager.io/cluster-issuer: cloudflare-letsencrypt
 spec:
   gatewayClassName: cilium
+  addresses:
+    - type: IPAddress
+      value: 10.80.32.0
   listeners:
     - name: service-https
       hostname: "*.svc.int.sbrtech.xyz"
