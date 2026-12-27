@@ -11,6 +11,9 @@ metadata:
     external-dns.kubernetes.io/target: hl1.sbrtech.xyz
 spec:
   gatewayClassName: cilium
+  addresses:
+    - type: IPAddress
+      value: 10.80.32.1
   listeners:
     - name: sbrtech-https
       hostname: "*.sbrtech.xyz"
