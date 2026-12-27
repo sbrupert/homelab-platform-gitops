@@ -1,0 +1,85 @@
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: infrastructure-openbao-transit-proof-prerequisites
+  namespace: flux-system
+spec:
+  dependsOn:
+    - name: infrastructure-openbao-config
+    - name: infrastructure-openbao-ingress
+    - name: infrastructure-external-secrets-configs
+  interval: 10m
+  retryInterval: 1m
+  timeout: 10m
+  path: ./control-plane/infrastructure/openbao/proofs/transit/prerequisites
+  # Explicit cleanup only; the retained key and encrypted state outlive the proof.
+  prune: false
+  deletionPolicy: Orphan
+  wait: false
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  healthChecks:
+    - apiVersion: helm.toolkit.fluxcd.io/v2
+      kind: HelmRelease
+      name: external-secrets
+      namespace: external-secrets
+    - apiVersion: transit.vault.m.upbound.io/v1alpha1
+      kind: SecretBackendKey
+      name: workspace-proof-01
+      namespace: openbao-config
+    - apiVersion: external-secrets.io/v1
+      kind: ExternalSecret
+      name: workspace-proof-token
+      namespace: openbao-transit-proof
+    - apiVersion: v1
+      kind: Secret
+      name: workspace-proof-token
+      namespace: openbao-transit-proof
+  healthCheckExprs:
+    - apiVersion: transit.vault.m.upbound.io/v1alpha1
+      kind: SecretBackendKey
+      current: >-
+        !has(metadata.deletionTimestamp) &&
+        has(status.conditions) &&
+        status.conditions.exists(c, c.type == 'Ready' && c.status == 'True') &&
+        status.conditions.exists(c, c.type == 'Synced' && c.status == 'True')
+    - apiVersion: external-secrets.io/v1
+      kind: ExternalSecret
+      current: >-
+        !has(metadata.deletionTimestamp) &&
+        has(status.refreshTime) &&
+        has(status.conditions) &&
+        status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: infrastructure-openbao-transit-proof-workspace
+  namespace: flux-system
+spec:
+  dependsOn:
+    - name: infrastructure-openbao-transit-proof-prerequisites
+  interval: 10m
+  retryInterval: 1m
+  timeout: 10m
+  path: ./control-plane/infrastructure/openbao/proofs/transit/workspace
+  prune: false
+  deletionPolicy: Orphan
+  wait: false
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  healthChecks:
+    - apiVersion: opentofu.m.upbound.io/v1beta1
+      kind: Workspace
+      name: workspace-proof-01
+      namespace: openbao-transit-proof
+  healthCheckExprs:
+    - apiVersion: opentofu.m.upbound.io/v1beta1
+      kind: Workspace
+      current: >-
+        !has(metadata.deletionTimestamp) &&
+        has(status.conditions) &&
+        status.conditions.exists(c, c.type == 'Ready' && c.status == 'True') &&
+        status.conditions.exists(c, c.type == 'Synced' && c.status == 'True')

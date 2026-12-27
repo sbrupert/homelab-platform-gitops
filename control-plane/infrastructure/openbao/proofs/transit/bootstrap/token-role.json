@@ -1,0 +1,9 @@
+{
+  "allowed_policies": ["workspace-proof-runtime"],
+  "disallowed_policies": ["default"],
+  "orphan": true,
+  "renewable": false,
+  "token_type": "service",
+  "token_explicit_max_ttl": "1h",
+  "token_no_default_policy": true
+}

@@ -1,0 +1,52 @@
+apiVersion: opentofu.m.upbound.io/v1beta1
+kind: Workspace
+metadata:
+  name: workspace-proof-01
+  namespace: openbao-transit-proof
+  annotations:
+    crossplane.io/external-name: workspace-proof-01
+spec:
+  managementPolicies: [Observe, Create, Update]
+  providerConfigRef:
+    name: proof
+    kind: ProviderConfig
+  forProvider:
+    source: Inline
+    inlineFormat: HCL
+    enableTofuCLILogging: false
+    # The provider's Diff normally plans with -lock=false. Override explicitly.
+    planArgs: ["-lock=true", "-out=proof.tfplan"]
+    env:
+      - name: BAO_ADDR
+        value: https://secrets.svc.int.sbrtech.xyz
+      - name: BAO_NAMESPACE
+        value: platform
+      - name: BAO_TOKEN
+        secretKeyRef:
+          name: workspace-proof-token
+          key: BAO_TOKEN
+    module: |
+      terraform {
+        encryption {
+          key_provider "openbao" "proof" {
+            key_name = "workspace-proof-01"
+            transit_engine_path = "transit"
+          }
+          method "aes_gcm" "proof" {
+            keys = key_provider.openbao.proof
+          }
+          state {
+            method = method.aes_gcm.proof
+            enforced = true
+          }
+          plan {
+            method = method.aes_gcm.proof
+            enforced = true
+          }
+        }
+      }
+
+      # Only a synthetic test resource; no external infrastructure is provisioned.
+      resource "terraform_data" "proof" {
+        input = "synthetic-transit-proof"
+      }

@@ -1,0 +1,20 @@
+apiVersion: transit.vault.m.upbound.io/v1alpha1
+kind: SecretBackendKey
+metadata:
+  name: workspace-proof-01
+  namespace: openbao-config
+  annotations:
+    crossplane.io/external-name: transit/keys/workspace-proof-01
+spec:
+  # Preserve the key and prior versions even if the proof is removed.
+  managementPolicies: [Observe, Create, Update]
+  providerConfigRef:
+    kind: ProviderConfig
+    name: platform
+  forProvider:
+    backend: transit
+    name: workspace-proof-01
+    type: aes256-gcm96
+    exportable: false
+    allowPlaintextBackup: false
+    deletionAllowed: false

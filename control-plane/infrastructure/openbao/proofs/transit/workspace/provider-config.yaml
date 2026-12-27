@@ -1,0 +1,14 @@
+apiVersion: opentofu.m.upbound.io/v1beta1
+kind: ProviderConfig
+metadata:
+  name: proof
+  namespace: openbao-transit-proof
+spec:
+  configuration: |
+    terraform {
+      backend "kubernetes" {
+        secret_suffix     = "transit-proof-01"
+        namespace         = "openbao-transit-proof"
+        in_cluster_config = true
+      }
+    }

@@ -1,0 +1,8 @@
+{
+  "bound_service_account_names": ["workspace-proof-issuer"],
+  "bound_service_account_namespaces": ["openbao-transit-proof"],
+  "audience": "https://10.80.10.10:6443",
+  "token_policies": ["workspace-proof-issuer"],
+  "token_ttl": "5m",
+  "token_max_ttl": "10m"
+}

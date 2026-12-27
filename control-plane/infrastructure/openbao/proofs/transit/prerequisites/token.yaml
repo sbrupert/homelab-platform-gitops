@@ -1,0 +1,48 @@
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: VaultDynamicSecret
+metadata:
+  name: workspace-proof-token
+  namespace: openbao-transit-proof
+spec:
+  path: auth/token/create/workspace-proof-01
+  method: POST
+  parameters:
+    policies: ["workspace-proof-runtime"]
+    ttl: "60m"
+  resultType: Auth
+  provider:
+    # The private Gateway passes TLS through to the canonical OpenBao listener.
+    server: https://secrets.svc.int.sbrtech.xyz
+    namespace: platform
+    auth:
+      kubernetes:
+        mountPath: management
+        role: workspace-proof-issuer
+        serviceAccountRef:
+          name: workspace-proof-issuer
+          audiences: ["https://10.80.10.10:6443"]
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: workspace-proof-token
+  namespace: openbao-transit-proof
+spec:
+  refreshInterval: 10m
+  target:
+    name: workspace-proof-token
+    creationPolicy: Owner
+    template:
+      engineVersion: v2
+      metadata:
+        labels:
+          # Regenerate the temporary session following restore. State stays backed up.
+          velero.io/exclude-from-backup: "true"
+      data:
+        BAO_TOKEN: "{{ .client_token }}"
+  dataFrom:
+    - sourceRef:
+        generatorRef:
+          apiVersion: generators.external-secrets.io/v1alpha1
+          kind: VaultDynamicSecret
+          name: workspace-proof-token
