@@ -11,7 +11,7 @@ rules:
     resources: [clusterprofiles, profiles, clustersummaries]
     verbs: [get, list, watch]
   - apiGroups: [ipam.cluster.x-k8s.io]
-    resources: [globalinclusterippools, inclusterippools, ipaddresses]
+    resources: [globalinclusterippools, inclusterippools]
     verbs: [get, list, watch]
   - apiGroups: [external-secrets.io]
     resources: [externalsecrets]

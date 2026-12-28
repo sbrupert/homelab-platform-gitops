@@ -30,6 +30,7 @@ spec:
               {{- if eq (len $items) 1 -}}
                 {{- $storage = (index $items 0).resource -}}
                 {{- if ne (dig "spec" "clusterName" "" $storage) $xr.metadata.name -}}{{ fail "TenantStorage is bound to a different TenantCluster" }}{{- end -}}
+                {{- if ge (int $spec.workerReplicas) (len (dig "spec" "sanAddresses" (list) $storage)) -}}{{ fail "The dedicated SAN pool must preserve at least one worker rollout address" }}{{- end -}}
               {{- end -}}
             {{- end -}}
             {{- $canCreateCluster := or (not $storageRef) $cluster (dig "status" "reservationReady" false $storage) -}}
@@ -125,7 +126,7 @@ spec:
             {{- end -}}
             {{- $storageState = and $authReady $baseOK $stages.base $stages.eso $stages.store $stages.csi -}}
             {{- $hosts = dig "status" "sanAddresses" (list) ($storage | default dict) -}}
-            {{- if and (getComposedResource . "storage-csi-profile") (eq (len $hosts) 0) -}}{{ fail "Previously attached durable storage is unavailable; preserve installed add-ons and investigate" }}{{- end }}
+            {{- /* If the required resource is not yet in the function response, keep the observed CSI spec below. */ -}}
             {{- end -}}
             {{- if $canCreateCluster }}
             apiVersion: cluster.x-k8s.io/v1beta2
@@ -523,6 +524,9 @@ spec:
                 gotemplating.fn.crossplane.io/composition-resource-name: storage-csi-profile
                 gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" $stages.csi | quote }}
             spec:
+            {{- if eq (len $hosts) 0 }}
+            {{ dig "spec" dict (getComposedResource . "storage-csi-profile") | toYaml | indent 2 }}
+            {{- else }}
               clusterRefs:
                 - {apiVersion: cluster.x-k8s.io/v1beta2, kind: Cluster, namespace: {{ $xr.metadata.namespace }}, name: {{ $xr.metadata.name }}}
               syncMode: Continuous
@@ -574,6 +578,7 @@ spec:
                           nfs.mountOptions: "hard,nfsvers=4.1"
                     volumeSnapshotClass:
                       enabled: false
+            {{- end }}
             {{- end }}
             ---
             apiVersion: meta.gotemplating.fn.crossplane.io/v1alpha1
