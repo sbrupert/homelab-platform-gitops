@@ -1,0 +1,54 @@
+# Durable storage API and controller prerequisites only. There are no tenant
+# instances, issuer credentials or operator trust in this Kustomization.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: infrastructure-tenant-storage-api
+  namespace: flux-system
+spec:
+  dependsOn:
+    - name: infrastructure-tenant-compute-api
+    - name: infrastructure-tenant-cluster-api
+    - name: infrastructure-openbao-config
+    - name: infrastructure-external-secrets-configs
+  interval: 10m
+  retryInterval: 1m
+  timeout: 10m
+  path: ./control-plane/infrastructure/crossplane/tenant-storage
+  prune: false
+  deletionPolicy: Orphan
+  wait: false
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  healthChecks:
+    - apiVersion: apiextensions.crossplane.io/v2
+      kind: CompositeResourceDefinition
+      name: tenantstorages.platform.sbrtech.xyz
+    - apiVersion: apiextensions.k8s.io/v1
+      kind: CustomResourceDefinition
+      name: authbackendroles.token.vault.m.upbound.io
+    - apiVersion: apiextensions.k8s.io/v1
+      kind: CustomResourceDefinition
+      name: policies.vault.vault.m.upbound.io
+    - apiVersion: apiextensions.k8s.io/v1
+      kind: CustomResourceDefinition
+      name: secretbackendkeys.transit.vault.m.upbound.io
+    - apiVersion: apiextensions.k8s.io/v1
+      kind: CustomResourceDefinition
+      name: workspaces.opentofu.m.upbound.io
+    - apiVersion: apiextensions.k8s.io/v1
+      kind: CustomResourceDefinition
+      name: providerconfigs.opentofu.m.upbound.io
+  healthCheckExprs:
+    - apiVersion: apiextensions.crossplane.io/v2
+      kind: CompositeResourceDefinition
+      current: >-
+        !has(metadata.deletionTimestamp) &&
+        has(status.conditions) &&
+        status.conditions.exists(c,
+          c.type == 'Established' &&
+          c.status == 'True' &&
+          c.reason == 'WatchingCompositeResource' &&
+          c.observedGeneration == metadata.generation
+        )

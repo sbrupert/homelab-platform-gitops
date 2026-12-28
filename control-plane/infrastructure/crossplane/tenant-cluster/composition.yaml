@@ -8,7 +8,7 @@ spec:
     kind: TenantCluster
   mode: Pipeline
   pipeline:
-    - step: render-capi-cluster
+    - step: render-tenant-orchestration
       functionRef:
         name: function-go-templating
       input:
@@ -21,7 +21,30 @@ spec:
           template: |
             {{- $xr := .observed.composite.resource -}}
             {{- $spec := $xr.spec -}}
-            {{- $cluster := getComposedResource . "cluster" -}}
+            {{- if getComposedResource . "cluster" -}}{{ fail "Existing directly-owned CAPI Cluster requires a reviewed migration; do not change its owner in place" }}{{- end -}}
+            {{- $compute := getComposedResource . "compute" -}}
+            {{- $cluster := dict -}}
+            {{- $clusters := getExtraResources . "capi" -}}
+            {{- if eq (len $clusters) 1 -}}
+              {{- $candidate := (index $clusters 0).resource -}}
+              {{- if $compute -}}
+                {{- range (get $candidate.metadata "ownerReferences" | default list) -}}
+                  {{- if and (eq .kind "TenantCompute") (eq .name $xr.metadata.name) (eq .uid $compute.metadata.uid) -}}{{- $cluster = $candidate -}}{{- end -}}
+                {{- end -}}
+              {{- end -}}
+              {{- if not $cluster -}}{{ fail "Existing CAPI Cluster is not owned by this TenantCompute; legacy or conflicting ownership requires a reviewed migration" }}{{- end -}}
+            {{- end -}}
+            {{- $guardReady := false -}}
+            {{- $guards := getExtraResources . "deletion-guard" -}}
+            {{- if eq (len $guards) 1 -}}
+              {{- $g := (index $guards 0).resource -}}
+              {{- if and (not (get $g.metadata "deletionTimestamp")) (eq (dig "spec" "of" "apiVersion" "" $g) "platform.sbrtech.xyz/v1alpha1") (eq (dig "spec" "of" "kind" "" $g) "TenantCluster") (eq (dig "spec" "of" "resourceRef" "name" "" $g) $xr.metadata.name) (not (dig "spec" "replayDeletion" false $g)) (not (get $g.spec "by")) (not (get $g.metadata "ownerReferences")) (eq (dig "metadata" "labels" "crossplane.io/in-use" "" $xr) "true") -}}
+                {{- range (dig "status" "conditions" (list) $g) -}}
+                  {{- if and (eq .type "Ready") (eq .status "True") -}}{{- $guardReady = true -}}{{- end -}}
+                {{- end -}}
+              {{- end -}}
+            {{- end -}}
+
             {{- $storageRef := get $spec "storageRef" | default "" -}}
             {{- $storage := dict -}}
             {{- if $storageRef -}}
@@ -30,10 +53,8 @@ spec:
               {{- if eq (len $items) 1 -}}
                 {{- $storage = (index $items 0).resource -}}
                 {{- if ne (dig "spec" "clusterName" "" $storage) $xr.metadata.name -}}{{ fail "TenantStorage is bound to a different TenantCluster" }}{{- end -}}
-                {{- if ge (int $spec.workerReplicas) (len (dig "spec" "sanAddresses" (list) $storage)) -}}{{ fail "The dedicated SAN pool must preserve at least one worker rollout address" }}{{- end -}}
               {{- end -}}
             {{- end -}}
-            {{- $canCreateCluster := or (not $storageRef) $cluster (dig "status" "reservationReady" false $storage) -}}
             {{- $ready := false -}}
             {{- $progress := list -}}
             {{- $stages := list
@@ -81,14 +102,22 @@ spec:
             {{- $stages := dict "base" false "eso" false "store" false "csi" false -}}
             {{- $authReady := false -}}
             {{- $baseOK := false -}}
-            {{- $hosts := list -}}
-            {{- $prefix := printf "%s-storage" $xr.metadata.name -}}
-            {{- $storageID := printf "tenant-storage-%s" $storageRef -}}
-            {{- if $storageRef }}
-            {{- $storageReady := and (not (empty $storage)) (dig "status" "storageReady" false $storage) -}}
-            {{- $clusterUID := "" -}}
-            {{- with $cluster -}}{{- $clusterUID = get .metadata "uid" | default "" -}}{{- end -}}
-            {{- $authReady = and $storageReady (ne $clusterUID "") (dig "status" "authReady" false $storage) (eq (dig "status" "authClusterUID" "" $storage) $clusterUID) -}}
+            {{- $sanOK := false -}}
+            {{- $sanSummaries := getExtraResources . "san-summary" -}}
+            {{- $sanProfiles := getExtraResources . "san-profile" -}}
+            {{- if and (eq (len $sanSummaries) 1) (eq (len $sanProfiles) 1) -}}
+              {{- $summary := (index $sanSummaries 0).resource -}}
+              {{- $profile := (index $sanProfiles 0).resource -}}
+              {{- $ownerOK := false -}}
+              {{- range (get $summary.metadata "ownerReferences" | default list) -}}
+                {{- if and (eq .kind "ClusterProfile") (eq .name "platform-tenant-san-boundary") (eq .uid $profile.metadata.uid) -}}{{- $ownerOK = true -}}{{- end -}}
+              {{- end -}}
+              {{- if and $ownerOK (not (get $summary.metadata "deletionTimestamp")) (eq (dig "spec" "clusterName" "" $summary) $xr.metadata.name) (eq (dig "spec" "clusterNamespace" "" $summary) $xr.metadata.namespace) -}}
+                {{- range (dig "status" "featureSummaries" (list) $summary) -}}
+                  {{- if and (eq .featureID "Resources") (eq .status "Provisioned") -}}{{- $sanOK = true -}}{{- end -}}
+                {{- end -}}
+              {{- end -}}
+            {{- end -}}
             {{- $baseline := getExtraResources . "acl-summary" -}}
             {{- $acl := getExtraResources . "acl-profile" -}}
             {{- if and (eq (len $baseline) 1) (eq (len $acl) 1) -}}
@@ -104,6 +133,14 @@ spec:
                 {{- end -}}
               {{- end -}}
             {{- end -}}
+            {{- $baseOK = and $baseOK $sanOK -}}
+            {{- $prefix := printf "%s-storage" $xr.metadata.name -}}
+            {{- $storageID := printf "tenant-storage-%s" $storageRef -}}
+            {{- if $storageRef }}
+            {{- $storageReady := and (not (empty $storage)) (dig "status" "storageReady" false $storage) -}}
+            {{- $clusterUID := "" -}}
+            {{- with $cluster -}}{{- $clusterUID = get .metadata "uid" | default "" -}}{{- end -}}
+            {{- $authReady = and $storageReady (ne $clusterUID "") (dig "status" "authReady" false $storage) (eq (dig "status" "authClusterUID" "" $storage) $clusterUID) -}}
             {{- range $stage := list (dict "name" "base" "features" (list "Resources")) (dict "name" "eso" "features" (list "Helm")) (dict "name" "store" "features" (list "Resources")) (dict "name" "csi" "features" (list "Helm")) -}}
               {{- $observed := getComposedResource $ (printf "storage-%s-profile" $stage.name) -}}
               {{- $summaries := getExtraResources $ (printf "%s-summary" $stage.name) -}}
@@ -125,66 +162,32 @@ spec:
               {{- end -}}
             {{- end -}}
             {{- $storageState = and $authReady $baseOK $stages.base $stages.eso $stages.store $stages.csi -}}
-            {{- $hosts = dig "status" "sanAddresses" (list) ($storage | default dict) -}}
-            {{- /* If the required resource is not yet in the function response, keep the observed CSI spec below. */ -}}
+
             {{- end -}}
-            {{- if $canCreateCluster }}
-            apiVersion: cluster.x-k8s.io/v1beta2
-            kind: Cluster
+            {{- if or $guardReady $compute }}
+            apiVersion: platform.sbrtech.xyz/v1alpha1
+            kind: TenantCompute
             metadata:
               name: {{ $xr.metadata.name | quote }}
               namespace: {{ $xr.metadata.namespace | quote }}
               annotations:
-                gotemplating.fn.crossplane.io/composition-resource-name: cluster
+                gotemplating.fn.crossplane.io/composition-resource-name: compute
                 gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" $ready | quote }}
-              labels:
-                platform.sbrtech.xyz/networking: managed-cilium
             spec:
-              clusterNetwork:
-                pods:
-                  cidrBlocks:
-                    - {{ $spec.podCIDR | quote }}
-                services:
-                  cidrBlocks:
-                    - {{ $spec.serviceCIDR | quote }}
-                serviceDomain: cluster.local
-              topology:
-                classRef:
-                  name: kamaji-proxmox-v1
-                  namespace: capmox-system
-                version: {{ $spec.kubernetesVersion | quote }}
-                controlPlane:
-                  replicas: {{ $spec.controlPlaneReplicas }}
-                workers:
-                  machineDeployments:
-                    - class: standard-worker
-                      name: workers
-                      replicas: {{ $spec.workerReplicas }}
-                variables:
-                  - name: managementIPv4Config
-                    value:
-            {{ $spec.managementIPv4Config | toYaml | indent 12 }}
-                  - name: apiDomain
-                    value: {{ $spec.apiDomain | quote }}
-            {{- if $storageRef }}
-                  - name: sanPoolRef
-                    value:
-                      apiGroup: ipam.cluster.x-k8s.io
-                      kind: InClusterIPPool
-                      name: {{ printf "tenant-storage-%s-san" $storageRef | quote }}
-            {{- end }}
-            {{- end }}
+            {{ omit $spec "crossplane" "storageRef" | toYaml | indent 2 }}
             ---
+            {{- end }}
             apiVersion: platform.sbrtech.xyz/v1alpha1
             kind: TenantCluster
             metadata:
               annotations:
-                gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" (and $ready (or (not $storageRef) $storageState)) | quote }}
+                gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" (and $guardReady $ready $baseOK (or (not $storageRef) $storageState)) | quote }}
             status:
+              deletionProtected: {{ $guardReady }}
+              securityReady: {{ $baseOK }}
             {{- if $storageRef }}
               storage:
                 name: {{ $storageRef | quote }}
-                reservationReady: {{ dig "status" "reservationReady" false $storage }}
                 credentialReady: {{ $authReady }}
                 baseReady: {{ $stages.base }}
                 esoReady: {{ $stages.eso }}
@@ -227,7 +230,7 @@ spec:
 
             {{- if $storageRef }}
             ---
-            {{- if or (and $authReady $baseOK) (getComposedResource . "storage-base-profile") }}
+            {{- if or (and $guardReady $authReady $baseOK) (getComposedResource . "storage-base-profile") }}
             apiVersion: v1
             kind: ConfigMap
             metadata:
@@ -392,7 +395,7 @@ spec:
                 - {kind: ConfigMap, namespace: {{ $xr.metadata.namespace }}, name: {{ $prefix }}-base, deploymentType: Remote}
             {{- end }}
             ---
-            {{- if or (and $authReady $baseOK $stages.base) (getComposedResource . "storage-eso-profile") }}
+            {{- if or (and $guardReady $authReady $baseOK $stages.base) (getComposedResource . "storage-eso-profile") }}
             apiVersion: config.projectsveltos.io/v1beta1
             kind: Profile
             metadata:
@@ -445,7 +448,7 @@ spec:
                         create: false
             {{- end }}
             ---
-            {{- if or (and $authReady $baseOK $stages.eso) (getComposedResource . "storage-store-profile") }}
+            {{- if or (and $guardReady $authReady $baseOK $stages.eso) (getComposedResource . "storage-store-profile") }}
             apiVersion: v1
             kind: ConfigMap
             metadata:
@@ -512,10 +515,10 @@ spec:
                   namespace: platform-truenas-csi
                   evaluateCEL:
                     - name: synced
-                      rule: 'has(object.status) && has(object.status.conditions) && object.status.conditions.exists(c, c.type == "Ready" && c.status == "True")'
+                      rule: 'has(resource.status) && has(resource.status.conditions) && resource.status.conditions.exists(c, c.type == "Ready" && c.status == "True")'
             {{- end }}
             ---
-            {{- if or (and $authReady $baseOK $stages.store (gt (len $hosts) 0)) (getComposedResource . "storage-csi-profile") }}
+            {{- if or (and $guardReady $authReady $baseOK $stages.base $stages.eso $stages.store) (getComposedResource . "storage-csi-profile") }}
             apiVersion: config.projectsveltos.io/v1beta1
             kind: Profile
             metadata:
@@ -524,7 +527,7 @@ spec:
                 gotemplating.fn.crossplane.io/composition-resource-name: storage-csi-profile
                 gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" $stages.csi | quote }}
             spec:
-            {{- if eq (len $hosts) 0 }}
+            {{- if and (not $authReady) (getComposedResource . "storage-csi-profile") }}
             {{ dig "spec" dict (getComposedResource . "storage-csi-profile") | toYaml | indent 2 }}
             {{- else }}
               clusterRefs:
@@ -573,22 +576,28 @@ spec:
                           pool: ssd-pool
                           datasetPath: k8s/tenant-{{ $storageRef }}/nfs
                           compression: LZ4
-                          nfs.hosts: {{ join "," $hosts | quote }}
+                          nfs.networks: "10.0.5.0/24"
                           nfs.rootSquash: "false"
                           nfs.mountOptions: "hard,nfsvers=4.1"
                     volumeSnapshotClass:
                       enabled: false
             {{- end }}
             {{- end }}
+            {{- end }}
             ---
             apiVersion: meta.gotemplating.fn.crossplane.io/v1alpha1
             kind: ExtraResources
             requirements:
-              storage:
-                apiVersion: platform.sbrtech.xyz/v1alpha1
-                kind: TenantStorage
+              deletion-guard:
+                apiVersion: protection.crossplane.io/v1beta1
+                kind: Usage
                 namespace: {{ $xr.metadata.namespace }}
-                matchName: {{ $storageRef }}
+                matchName: {{ printf "%s-tenantcluster-guard" $xr.metadata.name }}
+              capi:
+                apiVersion: cluster.x-k8s.io/v1beta2
+                kind: Cluster
+                namespace: {{ $xr.metadata.namespace }}
+                matchName: {{ $xr.metadata.name }}
               acl-profile:
                 apiVersion: config.projectsveltos.io/v1beta1
                 kind: ClusterProfile
@@ -598,6 +607,21 @@ spec:
                 kind: ClusterSummary
                 namespace: {{ $xr.metadata.namespace }}
                 matchName: {{ printf "platform-tenant-acl-capi-%s" $xr.metadata.name }}
+              san-profile:
+                apiVersion: config.projectsveltos.io/v1beta1
+                kind: ClusterProfile
+                matchName: platform-tenant-san-boundary
+              san-summary:
+                apiVersion: config.projectsveltos.io/v1beta1
+                kind: ClusterSummary
+                namespace: {{ $xr.metadata.namespace }}
+                matchName: {{ printf "platform-tenant-san-boundary-capi-%s" $xr.metadata.name }}
+            {{- if $storageRef }}
+              storage:
+                apiVersion: platform.sbrtech.xyz/v1alpha1
+                kind: TenantStorage
+                namespace: {{ $xr.metadata.namespace }}
+                matchName: {{ $storageRef }}
             {{- range $stage := list "base" "eso" "store" "csi" }}
               {{ $stage }}-summary:
                 apiVersion: config.projectsveltos.io/v1beta1

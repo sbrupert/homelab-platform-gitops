@@ -406,6 +406,7 @@ spec:
       platform.sbrtech.xyz/networking: managed-cilium
   dependsOn:
     - platform-kyverno
+    - platform-tenant-san-boundary
   syncMode: Continuous
   policyRefs:
     - kind: ConfigMap

@@ -89,11 +89,12 @@ spec:
             status:
               type: object
               properties:
+                deletionProtected: {type: boolean}
+                securityReady: {type: boolean}
                 storage:
                   type: object
                   properties:
                     name: {type: string}
-                    reservationReady: {type: boolean}
                     credentialReady: {type: boolean}
                     baseReady: {type: boolean}
                     esoReady: {type: boolean}

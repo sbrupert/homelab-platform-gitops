@@ -5,3 +5,4 @@ resources:
   - backup.yaml
   - crossplane.yaml
   - openbao.yaml
+  - tenant-storage.yaml

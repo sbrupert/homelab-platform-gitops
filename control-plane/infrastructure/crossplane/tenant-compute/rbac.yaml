@@ -1,0 +1,18 @@
+# Crossplane composes TenantCompute within the management namespace of its parent.
+# Its informer/cache needs cluster-wide list/watch for this namespaced native XR.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: crossplane-compose-tenantcompute
+  labels:
+    rbac.crossplane.io/aggregate-to-crossplane: "true"
+rules:
+  - apiGroups: [platform.sbrtech.xyz]
+    resources: [tenantcomputes, tenantcomputes/finalizers]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [protection.crossplane.io]
+    resources: [usages]
+    verbs: [get, list, watch]
+  - apiGroups: [config.projectsveltos.io]
+    resources: [clusterprofiles, clustersummaries]
+    verbs: [get, list, watch]

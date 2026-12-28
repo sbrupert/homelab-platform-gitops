@@ -47,11 +47,47 @@ spec:
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
-  name: infrastructure-tenant-cluster-api
+  name: infrastructure-tenant-compute-api
   namespace: flux-system
 spec:
   dependsOn:
     - name: infrastructure-crossplane-functions
+    - name: infrastructure-capi-classes
+    - name: infrastructure-sveltos-configs
+  interval: 10m
+  retryInterval: 1m
+  timeout: 10m
+  path: ./control-plane/infrastructure/crossplane/tenant-compute
+  prune: true
+  wait: false
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  healthChecks:
+    - apiVersion: apiextensions.crossplane.io/v2
+      kind: CompositeResourceDefinition
+      name: tenantcomputes.platform.sbrtech.xyz
+  healthCheckExprs:
+    - apiVersion: apiextensions.crossplane.io/v2
+      kind: CompositeResourceDefinition
+      current: >-
+        !has(metadata.deletionTimestamp) &&
+        has(status.conditions) &&
+        status.conditions.exists(c,
+          c.type == 'Established' &&
+          c.status == 'True' &&
+          c.reason == 'WatchingCompositeResource' &&
+          c.observedGeneration == metadata.generation
+        )
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: infrastructure-tenant-cluster-api
+  namespace: flux-system
+spec:
+  dependsOn:
+    - name: infrastructure-tenant-compute-api
     - name: infrastructure-capi-classes
     - name: infrastructure-sveltos-configs
   interval: 10m

@@ -3,3 +3,8 @@
 path "auth/token/create/tenant-storage-*" {
   capabilities = ["update"]
 }
+
+# The pinned Vault clients perform a token self-lookup before provider operations.
+path "auth/token/lookup-self" {
+  capabilities = ["read"]
+}

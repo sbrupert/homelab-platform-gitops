@@ -13,3 +13,8 @@ path "auth/token/roles/tenant-storage-*" {
 path "sys/mounts" {
   capabilities = ["read", "list"]
 }
+
+# The pinned Vault clients perform a token self-lookup before provider operations.
+path "auth/token/lookup-self" {
+  capabilities = ["read"]
+}

@@ -23,7 +23,7 @@ spec:
           properties:
             spec:
               type: object
-              required: [clusterName, sanAddresses, quotaGiB]
+              required: [clusterName, quotaGiB]
               properties:
                 clusterName:
                   description: Stable management-owned TenantCluster name in the same namespace.
@@ -33,18 +33,6 @@ spec:
                   x-kubernetes-validations:
                     - rule: self == oldSelf
                       message: A storage identity cannot be reassigned to another cluster name.
-                sanAddresses:
-                  description: Exclusive, durable SAN reservation. Must exactly match an independently approved dedicated pool.
-                  type: array
-                  minItems: 2
-                  maxItems: 16
-                  x-kubernetes-list-type: set
-                  items:
-                    type: string
-                    pattern: '^10\.0\.5\.([1-9][0-9]?[0-9]?)$'
-                  x-kubernetes-validations:
-                    - rule: self == oldSelf
-                      message: NFS share host restrictions persist; SAN reservations cannot be changed here.
                 quotaGiB:
                   type: integer
                   minimum: 5
@@ -69,11 +57,7 @@ spec:
               type: object
               properties:
                 storageID: {type: string}
-                sanPoolName: {type: string}
-                reservationReady: {type: boolean}
-                sanAddresses:
-                  type: array
-                  items: {type: string}
+                deletionProtected: {type: boolean}
                 storageReady: {type: boolean}
                 authClusterUID: {type: string}
                 authReady: {type: boolean}

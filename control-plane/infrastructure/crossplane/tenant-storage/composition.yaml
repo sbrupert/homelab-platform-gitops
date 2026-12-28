@@ -24,11 +24,9 @@ spec:
             {{- if or (ne $ns "platform-tenant-storage") (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,18}[a-z0-9])?$" $id)) -}}{{ fail "TenantStorage is restricted to platform-tenant-storage and a <=20 character storage ID" }}{{- end -}}
             {{- $name := printf "tenant-storage-%s" $id -}}
             {{- $clusterName := $xr.spec.clusterName -}}
-            {{- $pool := printf "%s-san" $name -}}
             {{- $rotation := get $xr.spec "rotation" | default "A" -}}
             {{- $active := ternary "b" "a" (or (eq $rotation "OverlapB") (eq $rotation "B")) -}}
             {{- $slots := ternary (list "a" "b") (list $active) (has $rotation (list "OverlapA" "OverlapB")) -}}
-            {{- $hosts := sortAlpha $xr.spec.sanAddresses -}}
             {{- $quota := mul (int $xr.spec.quotaGiB) 1073741824 -}}
             {{- $key := getComposedResource . "transit-key" -}}
             {{- $policy := getComposedResource . "runtime-policy" -}}
@@ -48,45 +46,34 @@ spec:
               {{- end -}}
               {{- $_ := set $ready $entry.name (and $isReady (or (eq $entry.name "token") $isSynced)) -}}
             {{- end -}}
-            {{- $global := getExtraResources . "shared-san" -}}
-            {{- $reservation := getExtraResources . "reserved-san" -}}
-            {{- $cluster := getExtraResources . "capi" -}}
-            {{- $tenant := getExtraResources . "tenant" -}}
-            {{- $storagePeers := getExtraResources . "storage-peers" -}}
-            {{- $reservationOK := false -}}
-            {{- if and (eq (len $global) 1) (eq (len $reservation) 1) -}}
-              {{- $shared := (index $global 0).resource -}}
-              {{- $reserved := (index $reservation 0).resource -}}
-              {{- $reservationOK = and (eq (get $reserved.metadata "namespace") $ns) (not (get $reserved.metadata "deletionTimestamp")) (eq (join "," (sortAlpha $reserved.spec.addresses)) (join "," $hosts)) (eq (int $reserved.spec.prefix) 24) -}}
-              {{- range $address := $hosts -}}
-                {{- $octet := atoi (last (splitList "." $address)) -}}
-                {{- if or (lt $octet 1) (gt $octet 254) -}}{{- $reservationOK = false -}}{{- end -}}
-                {{- range $range := $shared.spec.addresses -}}
-                  {{- if not (regexMatch "^10\\.0\\.5\\.[0-9]{1,3}(-10\\.0\\.5\\.[0-9]{1,3})?$" $range) -}}
-                    {{- $reservationOK = false -}}
-                  {{- else -}}
-                    {{- $segments := splitList "-" $range -}}
-                    {{- $start := atoi (last (splitList "." (first $segments))) -}}
-                    {{- $end := atoi (last (splitList "." (last $segments))) -}}
-                    {{- if and (ge $octet $start) (le $octet $end) -}}{{- $reservationOK = false -}}{{- end -}}
-                  {{- end -}}
-                {{- end -}}
-                {{- range $item := $storagePeers -}}
-                  {{- $peer := $item.resource -}}
-                  {{- if and (ne $peer.metadata.name $id) (has $address (dig "spec" "sanAddresses" (list) $peer)) -}}{{- $reservationOK = false -}}{{- end -}}
+            {{- $guardReady := false -}}
+            {{- $guards := getExtraResources . "deletion-guard" -}}
+            {{- if eq (len $guards) 1 -}}
+              {{- $g := (index $guards 0).resource -}}
+              {{- if and (not (get $g.metadata "deletionTimestamp")) (eq (dig "spec" "of" "apiVersion" "" $g) "platform.sbrtech.xyz/v1alpha1") (eq (dig "spec" "of" "kind" "" $g) "TenantStorage") (eq (dig "spec" "of" "resourceRef" "name" "" $g) $xr.metadata.name) (not (dig "spec" "replayDeletion" false $g)) (not (get $g.spec "by")) (not (get $g.metadata "ownerReferences")) (eq (dig "metadata" "labels" "crossplane.io/in-use" "" $xr) "true") -}}
+                {{- range (dig "status" "conditions" (list) $g) -}}
+                  {{- if and (eq .type "Ready") (eq .status "True") -}}{{- $guardReady = true -}}{{- end -}}
                 {{- end -}}
               {{- end -}}
             {{- end -}}
+            {{- $cluster := getExtraResources . "capi" -}}
+            {{- $tenant := getExtraResources . "tenant" -}}
+            {{- $computes := getExtraResources . "compute" -}}
             {{- $authUID := "" -}}
             {{- $authHost := "" -}}
-            {{- if and $reservationOK (eq (get $xr.spec "access" | default "Detached") "Attached") (eq (len $tenant) 1) (eq (len $cluster) 1) -}}
+            {{- if and (eq (get $xr.spec "access" | default "Detached") "Attached") (eq (len $tenant) 1) (eq (len $cluster) 1) (eq (len $computes) 1) -}}
               {{- $t := (index $tenant 0).resource -}}
               {{- $c := (index $cluster 0).resource -}}
+              {{- $compute := (index $computes 0).resource -}}
+              {{- $computeOwnerOK := false -}}
+              {{- range (get $compute.metadata "ownerReferences" | default list) -}}
+                {{- if and (eq .kind "TenantCluster") (eq .uid $t.metadata.uid) (eq .name $clusterName) -}}{{- $computeOwnerOK = true -}}{{- end -}}
+              {{- end -}}
               {{- $ownerOK := false -}}
               {{- range (get $c.metadata "ownerReferences" | default list) -}}
-                {{- if and (eq .kind "TenantCluster") (eq .uid $t.metadata.uid) (eq .name $clusterName) -}}{{- $ownerOK = true -}}{{- end -}}
+                {{- if and (eq .kind "TenantCompute") (eq .uid $compute.metadata.uid) (eq .name $clusterName) -}}{{- $ownerOK = true -}}{{- end -}}
               {{- end -}}
-              {{- if and $ownerOK (eq (get $t.spec "storageRef") $id) (not (get $c.metadata "deletionTimestamp")) (not (get $t.metadata "deletionTimestamp")) -}}
+              {{- if and $computeOwnerOK $ownerOK (eq (get $t.spec "storageRef") $id) (not (get $compute.metadata "deletionTimestamp")) (not (get $c.metadata "deletionTimestamp")) (not (get $t.metadata "deletionTimestamp")) -}}
                 {{- with (dig "spec" "controlPlaneEndpoint" dict $c) -}}
                   {{- if and (get . "host") (get . "port") -}}
                     {{- $authUID = $c.metadata.uid -}}
@@ -98,15 +85,11 @@ spec:
             apiVersion: meta.gotemplating.fn.crossplane.io/v1alpha1
             kind: ExtraResources
             requirements:
-              shared-san:
-                apiVersion: ipam.cluster.x-k8s.io/v1alpha2
-                kind: GlobalInClusterIPPool
-                matchName: platform-san-node-ips
-              reserved-san:
-                apiVersion: ipam.cluster.x-k8s.io/v1alpha2
-                kind: InClusterIPPool
-                namespace: {{ $ns }}
-                matchName: {{ $pool }}
+              deletion-guard:
+                apiVersion: protection.crossplane.io/v1beta1
+                kind: Usage
+                namespace: {{ $xr.metadata.namespace }}
+                matchName: {{ printf "%s-tenantstorage-guard" $xr.metadata.name }}
               capi:
                 apiVersion: cluster.x-k8s.io/v1beta2
                 kind: Cluster
@@ -117,15 +100,15 @@ spec:
                 kind: TenantCluster
                 namespace: {{ $ns }}
                 matchName: {{ $clusterName }}
-              storage-peers:
+              compute:
                 apiVersion: platform.sbrtech.xyz/v1alpha1
-                kind: TenantStorage
+                kind: TenantCompute
                 namespace: {{ $ns }}
-                matchLabels: {}
+                matchName: {{ $clusterName }}
             ---
-            # Do not provision even a key until the platform operator reserves the SAN
-            # allocation. After creation, keep durable objects desired even on regression.
-            {{- if or $reservationOK $key }}
+            # Provision only after an independent deletion guard is Ready. Retain observed
+            # durable objects during guard or dependency regressions.
+            {{- if or $guardReady $key }}
             apiVersion: transit.vault.m.upbound.io/v1alpha1
             kind: SecretBackendKey
             metadata:
@@ -146,7 +129,7 @@ spec:
                 deletionAllowed: false
             ---
             {{- end }}
-            {{- if or $reservationOK $policy }}
+            {{- if or $guardReady $policy }}
             apiVersion: vault.vault.m.upbound.io/v1alpha1
             kind: Policy
             metadata:
@@ -165,15 +148,18 @@ spec:
                   path "transit/decrypt/{{ $name }}" { capabilities = ["update"] }
                   path "kv/data/tenants/{{ $id }}/driver" { capabilities = ["create", "read", "update"] }
                   path "kv/metadata/tenants/{{ $id }}/driver" { capabilities = ["read"] }
+                  path "auth/token/lookup-self" { capabilities = ["read"] }
                   path "sys/mounts/kv" { capabilities = ["read"] }
                   path "sys/auth" { capabilities = ["read"] }
                   path "sys/auth/{{ $name }}-k8s" { capabilities = ["create", "read", "update", "delete", "sudo"] }
                   path "sys/auth/{{ $name }}-k8s/tune" { capabilities = ["read", "update", "sudo"] }
+                  path "sys/mounts/auth/{{ $name }}-k8s" { capabilities = ["read"] }
+                  path "sys/mounts/auth/{{ $name }}-k8s/tune" { capabilities = ["read"] }
                   path "auth/{{ $name }}-k8s/config" { capabilities = ["create", "read", "update", "delete"] }
                   path "auth/{{ $name }}-k8s/role/csi-reader" { capabilities = ["create", "read", "update", "delete"] }
             ---
             {{- end }}
-            {{- if or $reservationOK $reader }}
+            {{- if or $guardReady $reader }}
             apiVersion: vault.vault.m.upbound.io/v1alpha1
             kind: Policy
             metadata:
@@ -192,7 +178,7 @@ spec:
                   path "sys/mounts/kv" { capabilities = ["read"] }
             ---
             {{- end }}
-            {{- if or (and $ready.policy $ready.reader) $role }}
+            {{- if or (and $guardReady $ready.policy $ready.reader) $role }}
             apiVersion: token.vault.m.upbound.io/v1alpha1
             kind: AuthBackendRole
             metadata:
@@ -213,7 +199,7 @@ spec:
                 tokenExplicitMaxTtl: "3600"
             ---
             {{- end }}
-            {{- if or $ready.role (getComposedResource . "generator") }}
+            {{- if or (and $guardReady $ready.role) (getComposedResource . "generator") $token $workspace }}
             apiVersion: generators.external-secrets.io/v1alpha1
             kind: VaultDynamicSecret
             metadata:
@@ -267,7 +253,7 @@ spec:
                       name: {{ $name }}-session
             ---
             {{- end }}
-            {{- if or (and $reservationOK $ready.key $ready.policy $ready.reader $ready.role $ready.token) $workspace }}
+            {{- if or (and $guardReady $ready.key $ready.policy $ready.reader $ready.role $ready.token) $workspace }}
             apiVersion: opentofu.m.upbound.io/v1beta1
             kind: ProviderConfig
             metadata:
@@ -457,14 +443,12 @@ spec:
             kind: TenantStorage
             metadata:
               annotations:
-                gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" (and $reservationOK $workspaceCurrent) | quote }}
+                gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" (and $guardReady $workspaceCurrent) | quote }}
             status:
               storageID: {{ $id | quote }}
-              sanPoolName: {{ $pool | quote }}
-              reservationReady: {{ $reservationOK }}
-              sanAddresses: {{ $hosts | toJson }}
-              storageReady: {{ and $reservationOK $workspaceCurrent }}
+              deletionProtected: {{ $guardReady }}
+              storageReady: {{ and $guardReady $workspaceCurrent }}
               authClusterUID: {{ $authUID | quote }}
-              authReady: {{ and $reservationOK $workspaceCurrent (ne $authUID "") }}
+              authReady: {{ and $guardReady $workspaceCurrent (ne $authUID "") }}
               activeSlot: {{ ternary $active (dig "status" "activeSlot" "" $xr) $workspaceCurrent | quote }}
-              reason: {{ ternary (ternary "WorkspaceReconciled" "WorkspacePendingOrReconciling" $workspaceCurrent) "ExclusiveSANReservationRequired" $reservationOK | quote }}
+              reason: {{ ternary (ternary "WorkspaceReconciled" "WorkspacePendingOrReconciling" $workspaceCurrent) "DeletionGuardRequired" $guardReady | quote }}
