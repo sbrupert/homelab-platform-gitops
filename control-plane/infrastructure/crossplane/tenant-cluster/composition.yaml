@@ -21,7 +21,7 @@ spec:
           template: |
             {{- $xr := .observed.composite.resource -}}
             {{- $spec := $xr.spec -}}
-            {{- if getComposedResource . "cluster" -}}{{ fail "Existing directly-owned CAPI Cluster requires a reviewed migration; do not change its owner in place" }}{{- end -}}
+            {{- if getComposedResource . "cluster" -}}{{ fail "Invalid resource ownership: TenantCluster directly owns a CAPI Cluster; CAPI Clusters must be owned by TenantCompute" }}{{- end -}}
             {{- $compute := getComposedResource . "compute" -}}
             {{- $cluster := dict -}}
             {{- $clusters := getExtraResources . "capi" -}}
@@ -32,7 +32,7 @@ spec:
                   {{- if and (eq .kind "TenantCompute") (eq .name $xr.metadata.name) (eq .uid $compute.metadata.uid) -}}{{- $cluster = $candidate -}}{{- end -}}
                 {{- end -}}
               {{- end -}}
-              {{- if not $cluster -}}{{ fail "Existing CAPI Cluster is not owned by this TenantCompute; legacy or conflicting ownership requires a reviewed migration" }}{{- end -}}
+              {{- if not $cluster -}}{{ fail "CAPI Cluster ownership conflict: existing Cluster is not owned by the expected TenantCompute UID; refusing to adopt it" }}{{- end -}}
             {{- end -}}
             {{- $guardReady := false -}}
             {{- $guards := getExtraResources . "deletion-guard" -}}
