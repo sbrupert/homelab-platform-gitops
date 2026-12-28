@@ -26,7 +26,15 @@ spec:
               type: object
               required:
                 - managementIPv4Config
+              x-kubernetes-validations:
+                - rule: has(self.storageRef) == has(oldSelf.storageRef) && (!has(self.storageRef) || self.storageRef == oldSelf.storageRef)
+                  message: Changing storage identity on an existing TenantCluster requires an explicit migration.
               properties:
+                storageRef:
+                  description: Optional reference to an independently managed durable TenantStorage in the trusted platform-tenant-storage namespace.
+                  type: string
+                  maxLength: 20
+                  pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
                 managementIPv4Config:
                   type: object
                   description: >-
@@ -81,6 +89,17 @@ spec:
             status:
               type: object
               properties:
+                storage:
+                  type: object
+                  properties:
+                    name: {type: string}
+                    reservationReady: {type: boolean}
+                    credentialReady: {type: boolean}
+                    baseReady: {type: boolean}
+                    esoReady: {type: boolean}
+                    secretReady: {type: boolean}
+                    csiReady: {type: boolean}
+                    ready: {type: boolean}
                 steps:
                   type: array
                   description: >-

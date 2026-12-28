@@ -258,7 +258,38 @@ spec:
           default: k8s.int.sbrtech.xyz
           minLength: 1
 
+    - name: sanPoolRef
+      required: false
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [apiGroup, kind, name]
+          default:
+            apiGroup: ipam.cluster.x-k8s.io
+            kind: GlobalInClusterIPPool
+            name: platform-san-node-ips
+          properties:
+            apiGroup: {type: string, enum: [ipam.cluster.x-k8s.io]}
+            kind: {type: string, enum: [GlobalInClusterIPPool, InClusterIPPool]}
+            name: {type: string, minLength: 1}
+
   patches:
+    - name: tenant-storage-san-pool
+      description: Select the independently reserved SAN pool only for an opted-in storage tenant.
+      enabledIf: '{{ if eq .sanPoolRef.kind "InClusterIPPool" }}true{{ end }}'
+      definitions:
+        - selector:
+            apiVersion: infrastructure.cluster.x-k8s.io/v1alpha2
+            kind: ProxmoxMachineTemplate
+            matchResources:
+              machineDeploymentClass:
+                names: [standard-worker]
+          jsonPatches:
+            - op: replace
+              path: /spec/template/spec/network/networkDevices/1/ipPoolRef/0
+              valueFrom:
+                variable: sanPoolRef
+
     - name: management-ipv4-config
       description: >-
         Replace the ProxmoxClusterTemplate placeholder with addresses reserved

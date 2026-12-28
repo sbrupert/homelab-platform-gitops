@@ -1,0 +1,81 @@
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: tenantstorages.platform.sbrtech.xyz
+spec:
+  scope: Namespaced
+  group: platform.sbrtech.xyz
+  names:
+    kind: TenantStorage
+    plural: tenantstorages
+  defaultCompositionRef:
+    name: tenant-storage-truenas-v1
+  enforcedCompositionRef:
+    name: tenant-storage-truenas-v1
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            spec:
+              type: object
+              required: [clusterName, sanAddresses, quotaGiB]
+              properties:
+                clusterName:
+                  description: Stable management-owned TenantCluster name in the same namespace.
+                  type: string
+                  maxLength: 40
+                  pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: A storage identity cannot be reassigned to another cluster name.
+                sanAddresses:
+                  description: Exclusive, durable SAN reservation. Must exactly match an independently approved dedicated pool.
+                  type: array
+                  minItems: 2
+                  maxItems: 16
+                  x-kubernetes-list-type: set
+                  items:
+                    type: string
+                    pattern: '^10\.0\.5\.([1-9][0-9]?[0-9]?)$'
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: NFS share host restrictions persist; SAN reservations cannot be changed here.
+                quotaGiB:
+                  type: integer
+                  minimum: 5
+                  maximum: 1024
+                  x-kubernetes-validations:
+                    - rule: self >= oldSelf
+                      message: Shrinking a data-bearing quota requires an explicit retirement or migration procedure.
+                access:
+                  description: Detached disables cluster authentication while preserving storage and state. Reattach requires an explicit review.
+                  type: string
+                  enum: [Detached, Attached]
+                  default: Detached
+                rotation:
+                  description: Stage overlapping keys, verify ESO and CSI rollout, then remove the old key. Never skip the overlap.
+                  type: string
+                  enum: [A, OverlapB, B, OverlapA]
+                  default: A
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf || (oldSelf == 'A' && self == 'OverlapB') || (oldSelf == 'OverlapB' && self == 'B') || (oldSelf == 'B' && self == 'OverlapA') || (oldSelf == 'OverlapA' && self == 'A')
+                      message: Credential rotation must progress through the explicit overlap phase.
+            status:
+              type: object
+              properties:
+                storageID: {type: string}
+                sanPoolName: {type: string}
+                reservationReady: {type: boolean}
+                sanAddresses:
+                  type: array
+                  items: {type: string}
+                storageReady: {type: boolean}
+                authClusterUID: {type: string}
+                authReady: {type: boolean}
+                activeSlot: {type: string}
+                reason: {type: string}

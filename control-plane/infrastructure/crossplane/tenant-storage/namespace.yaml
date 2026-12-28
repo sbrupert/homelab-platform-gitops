@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-tenant-storage
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
+---
+# Backend objects and locks deliberately outlive either composite.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-tenant-storage-state
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled

@@ -22,6 +22,17 @@ spec:
             {{- $xr := .observed.composite.resource -}}
             {{- $spec := $xr.spec -}}
             {{- $cluster := getComposedResource . "cluster" -}}
+            {{- $storageRef := get $spec "storageRef" | default "" -}}
+            {{- $storage := dict -}}
+            {{- if $storageRef -}}
+              {{- if ne $xr.metadata.namespace "platform-tenant-storage" -}}{{ fail "storage-enabled TenantClusters require the trusted management namespace" }}{{- end -}}
+              {{- $items := getExtraResources . "storage" -}}
+              {{- if eq (len $items) 1 -}}
+                {{- $storage = (index $items 0).resource -}}
+                {{- if ne (dig "spec" "clusterName" "" $storage) $xr.metadata.name -}}{{ fail "TenantStorage is bound to a different TenantCluster" }}{{- end -}}
+              {{- end -}}
+            {{- end -}}
+            {{- $canCreateCluster := or (not $storageRef) $cluster (dig "status" "reservationReady" false $storage) -}}
             {{- $ready := false -}}
             {{- $progress := list -}}
             {{- $stages := list
@@ -65,6 +76,58 @@ spec:
                 "state" $state "status" $conditionStatus
                 "reason" $reason "message" $message) $stage) -}}
             {{- end }}
+            {{- $storageState := false -}}
+            {{- $stages := dict "base" false "eso" false "store" false "csi" false -}}
+            {{- $authReady := false -}}
+            {{- $baseOK := false -}}
+            {{- $hosts := list -}}
+            {{- $prefix := printf "%s-storage" $xr.metadata.name -}}
+            {{- $storageID := printf "tenant-storage-%s" $storageRef -}}
+            {{- if $storageRef }}
+            {{- $storageReady := and (not (empty $storage)) (dig "status" "storageReady" false $storage) -}}
+            {{- $clusterUID := "" -}}
+            {{- with $cluster -}}{{- $clusterUID = get .metadata "uid" | default "" -}}{{- end -}}
+            {{- $authReady = and $storageReady (ne $clusterUID "") (dig "status" "authReady" false $storage) (eq (dig "status" "authClusterUID" "" $storage) $clusterUID) -}}
+            {{- $baseline := getExtraResources . "acl-summary" -}}
+            {{- $acl := getExtraResources . "acl-profile" -}}
+            {{- if and (eq (len $baseline) 1) (eq (len $acl) 1) -}}
+              {{- $summary := (index $baseline 0).resource -}}
+              {{- $owner := (index $acl 0).resource -}}
+              {{- $ownerOK := false -}}
+              {{- range (get $summary.metadata "ownerReferences" | default list) -}}
+                {{- if and (eq .kind "ClusterProfile") (eq .name "platform-tenant-acl") (eq .uid $owner.metadata.uid) -}}{{- $ownerOK = true -}}{{- end -}}
+              {{- end -}}
+              {{- if and $ownerOK (not (get $summary.metadata "deletionTimestamp")) (eq (dig "spec" "clusterName" "" $summary) $xr.metadata.name) (eq (dig "spec" "clusterNamespace" "" $summary) $xr.metadata.namespace) -}}
+                {{- range (dig "status" "featureSummaries" (list) $summary) -}}
+                  {{- if and (eq .featureID "Resources") (eq .status "Provisioned") -}}{{- $baseOK = true -}}{{- end -}}
+                {{- end -}}
+              {{- end -}}
+            {{- end -}}
+            {{- range $stage := list (dict "name" "base" "features" (list "Resources")) (dict "name" "eso" "features" (list "Helm")) (dict "name" "store" "features" (list "Resources")) (dict "name" "csi" "features" (list "Helm")) -}}
+              {{- $observed := getComposedResource $ (printf "storage-%s-profile" $stage.name) -}}
+              {{- $summaries := getExtraResources $ (printf "%s-summary" $stage.name) -}}
+              {{- if and $observed (eq (len $summaries) 1) -}}
+                {{- $summary := (index $summaries 0).resource -}}
+                {{- $ownerOK := false -}}
+                {{- range (get $summary.metadata "ownerReferences" | default list) -}}
+                  {{- if and (eq .kind "Profile") (eq .name $observed.metadata.name) (eq .uid $observed.metadata.uid) -}}{{- $ownerOK = true -}}{{- end -}}
+                {{- end -}}
+                {{- if and $ownerOK (not (get $summary.metadata "deletionTimestamp")) (eq (dig "spec" "clusterName" "" $summary) $xr.metadata.name) (eq (dig "spec" "clusterNamespace" "" $summary) $xr.metadata.namespace) -}}
+                  {{- $features := list -}}
+                  {{- range (dig "status" "featureSummaries" (list) $summary) -}}
+                    {{- if eq .status "Provisioned" -}}{{- $features = append $features .featureID -}}{{- end -}}
+                  {{- end -}}
+                  {{- $all := true -}}
+                  {{- range $stage.features -}}{{- if not (has . $features) -}}{{- $all = false -}}{{- end -}}{{- end -}}
+                  {{- $_ := set $stages $stage.name $all -}}
+                {{- end -}}
+              {{- end -}}
+            {{- end -}}
+            {{- $storageState = and $authReady $baseOK $stages.base $stages.eso $stages.store $stages.csi -}}
+            {{- $hosts = dig "status" "sanAddresses" (list) ($storage | default dict) -}}
+            {{- if and (getComposedResource . "storage-csi-profile") (eq (len $hosts) 0) -}}{{ fail "Previously attached durable storage is unavailable; preserve installed add-ons and investigate" }}{{- end }}
+            {{- end -}}
+            {{- if $canCreateCluster }}
             apiVersion: cluster.x-k8s.io/v1beta2
             kind: Cluster
             metadata:
@@ -102,13 +165,32 @@ spec:
             {{ $spec.managementIPv4Config | toYaml | indent 12 }}
                   - name: apiDomain
                     value: {{ $spec.apiDomain | quote }}
+            {{- if $storageRef }}
+                  - name: sanPoolRef
+                    value:
+                      apiGroup: ipam.cluster.x-k8s.io
+                      kind: InClusterIPPool
+                      name: {{ printf "tenant-storage-%s-san" $storageRef | quote }}
+            {{- end }}
+            {{- end }}
             ---
             apiVersion: platform.sbrtech.xyz/v1alpha1
             kind: TenantCluster
             metadata:
               annotations:
-                gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" $ready | quote }}
+                gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" (and $ready (or (not $storageRef) $storageState)) | quote }}
             status:
+            {{- if $storageRef }}
+              storage:
+                name: {{ $storageRef | quote }}
+                reservationReady: {{ dig "status" "reservationReady" false $storage }}
+                credentialReady: {{ $authReady }}
+                baseReady: {{ $stages.base }}
+                esoReady: {{ $stages.eso }}
+                secretReady: {{ $stages.store }}
+                csiReady: {{ $stages.csi }}
+                ready: {{ $storageState }}
+            {{- end }}
               steps:
             {{- range $stage := $progress }}
                 - name: {{ $stage.name | quote }}
@@ -139,4 +221,383 @@ spec:
                 reason: {{ $stage.reason | quote }}
                 message: {{ $stage.message | quote }}
                 target: Composite
+            {{- end }}
+
+
+            {{- if $storageRef }}
+            ---
+            {{- if or (and $authReady $baseOK) (getComposedResource . "storage-base-profile") }}
+            apiVersion: v1
+            kind: ConfigMap
+            metadata:
+              name: {{ $prefix }}-base
+              annotations:
+                gotemplating.fn.crossplane.io/composition-resource-name: storage-base-config
+                gotemplating.fn.crossplane.io/ready: "True"
+            data:
+              base.yaml: |
+                apiVersion: v1
+                kind: Namespace
+                metadata:
+                  name: platform-truenas-csi
+                  labels:
+                    pod-security.kubernetes.io/enforce: privileged
+                ---
+                apiVersion: v1
+                kind: ServiceAccount
+                metadata:
+                  name: csi-reader
+                  namespace: platform-truenas-csi
+                automountServiceAccountToken: false
+                ---
+                apiVersion: rbac.authorization.k8s.io/v1
+                kind: ClusterRole
+                metadata:
+                  name: platform-csi-reader-tokenreview
+                rules:
+                  - apiGroups: [authentication.k8s.io]
+                    resources: [tokenreviews]
+                    verbs: [create]
+                ---
+                apiVersion: rbac.authorization.k8s.io/v1
+                kind: ClusterRoleBinding
+                metadata:
+                  name: platform-csi-reader-tokenreview
+                roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: platform-csi-reader-tokenreview}
+                subjects:
+                  - {kind: ServiceAccount, name: csi-reader, namespace: platform-truenas-csi}
+                ---
+                apiVersion: rbac.authorization.k8s.io/v1
+                kind: Role
+                metadata:
+                  name: platform-eso-reader-tokenrequest
+                  namespace: platform-truenas-csi
+                rules:
+                  - apiGroups: [""]
+                    resources: [serviceaccounts/token]
+                    resourceNames: [csi-reader]
+                    verbs: [create]
+                ---
+                apiVersion: rbac.authorization.k8s.io/v1
+                kind: RoleBinding
+                metadata:
+                  name: platform-eso-reader-tokenrequest
+                  namespace: platform-truenas-csi
+                roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: platform-eso-reader-tokenrequest}
+                subjects:
+                  - {kind: ServiceAccount, name: external-secrets, namespace: platform-truenas-csi}
+                ---
+                # ESO chart 3.0.0's default cert-controller cluster role reads every Secret.
+                # Keep its certificate Secret and leader lease permissions local instead.
+                apiVersion: rbac.authorization.k8s.io/v1
+                kind: ClusterRole
+                metadata:
+                  name: platform-eso-cert-controller
+                rules:
+                  - apiGroups: [apiextensions.k8s.io]
+                    resources: [customresourcedefinitions]
+                    verbs: [get, list, watch]
+                  - apiGroups: [apiextensions.k8s.io]
+                    resources: [customresourcedefinitions]
+                    resourceNames: [externalsecrets.external-secrets.io, secretstores.external-secrets.io]
+                    verbs: [update, patch]
+                  - apiGroups: [admissionregistration.k8s.io]
+                    resources: [validatingwebhookconfigurations]
+                    verbs: [get, list, watch]
+                  - apiGroups: [admissionregistration.k8s.io]
+                    resources: [validatingwebhookconfigurations]
+                    resourceNames: [secretstore-validate, externalsecret-validate]
+                    verbs: [update, patch]
+                  - apiGroups: [""]
+                    resources: [endpoints]
+                    verbs: [get, list, watch]
+                  - apiGroups: [discovery.k8s.io]
+                    resources: [endpointslices]
+                    verbs: [get, list, watch]
+                  - apiGroups: [""]
+                    resources: [events]
+                    verbs: [create, patch]
+                ---
+                apiVersion: rbac.authorization.k8s.io/v1
+                kind: ClusterRoleBinding
+                metadata:
+                  name: platform-eso-cert-controller
+                roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: platform-eso-cert-controller}
+                subjects:
+                  - {kind: ServiceAccount, name: external-secrets-cert-controller, namespace: platform-truenas-csi}
+                ---
+                apiVersion: rbac.authorization.k8s.io/v1
+                kind: Role
+                metadata:
+                  name: platform-eso-cert-controller
+                  namespace: platform-truenas-csi
+                rules:
+                  - apiGroups: [""]
+                    resources: [secrets]
+                    resourceNames: [external-secrets-webhook]
+                    verbs: [get, update, patch]
+                  - apiGroups: [coordination.k8s.io]
+                    resources: [leases]
+                    verbs: [create]
+                  - apiGroups: [coordination.k8s.io]
+                    resources: [leases]
+                    resourceNames: [external-secrets-cert-controller]
+                    verbs: [get, update, patch]
+                ---
+                apiVersion: rbac.authorization.k8s.io/v1
+                kind: RoleBinding
+                metadata:
+                  name: platform-eso-cert-controller
+                  namespace: platform-truenas-csi
+                roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: platform-eso-cert-controller}
+                subjects:
+                  - {kind: ServiceAccount, name: external-secrets-cert-controller, namespace: platform-truenas-csi}
+                ---
+                apiVersion: cilium.io/v2
+                kind: CiliumNetworkPolicy
+                metadata:
+                  name: platform-eso-egress
+                  namespace: platform-truenas-csi
+                spec:
+                  endpointSelector:
+                    matchLabels:
+                      io.cilium.k8s.policy.serviceaccount: external-secrets
+                  egress:
+                    - toEndpoints:
+                        - matchLabels:
+                            k8s:io.kubernetes.pod.namespace: kube-system
+                            k8s:k8s-app: kube-dns
+                      toPorts:
+                        - ports: [{port: "53", protocol: ANY}]
+                    - toEntities: [kube-apiserver]
+                      toPorts:
+                        - ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]
+                    - toCIDR: [10.80.32.2/32]
+                      toPorts:
+                        - ports: [{port: "443", protocol: TCP}]
+            ---
+            apiVersion: config.projectsveltos.io/v1beta1
+            kind: Profile
+            metadata:
+              name: {{ $prefix }}-base
+              annotations:
+                gotemplating.fn.crossplane.io/composition-resource-name: storage-base-profile
+                gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" $stages.base | quote }}
+            spec:
+              clusterRefs:
+                - {apiVersion: cluster.x-k8s.io/v1beta2, kind: Cluster, namespace: {{ $xr.metadata.namespace }}, name: {{ $xr.metadata.name }}}
+              syncMode: Continuous
+              policyRefs:
+                - {kind: ConfigMap, namespace: {{ $xr.metadata.namespace }}, name: {{ $prefix }}-base, deploymentType: Remote}
+            {{- end }}
+            ---
+            {{- if or (and $authReady $baseOK $stages.base) (getComposedResource . "storage-eso-profile") }}
+            apiVersion: config.projectsveltos.io/v1beta1
+            kind: Profile
+            metadata:
+              name: {{ $prefix }}-eso
+              annotations:
+                gotemplating.fn.crossplane.io/composition-resource-name: storage-eso-profile
+                gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" $stages.eso | quote }}
+            spec:
+              clusterRefs:
+                - {apiVersion: cluster.x-k8s.io/v1beta2, kind: Cluster, namespace: {{ $xr.metadata.namespace }}, name: {{ $xr.metadata.name }}}
+              syncMode: Continuous
+              helmCharts:
+                - repositoryURL: oci://ghcr.io/external-secrets/charts
+                  repositoryName: external-secrets
+                  chartName: external-secrets/external-secrets
+                  chartVersion: "3.0.0"
+                  releaseName: external-secrets
+                  releaseNamespace: platform-truenas-csi
+                  helmChartAction: Install
+                  options:
+                    wait: true
+                    timeout: 10m
+                    installOptions: {createNamespace: false}
+                  values: |
+                    fullnameOverride: external-secrets
+                    scopedNamespace: platform-truenas-csi
+                    scopedRBAC: true
+                    processClusterExternalSecret: false
+                    processClusterPushSecret: false
+                    processClusterStore: false
+                    processClusterGenerator: false
+                    processPushSecret: false
+                    crds:
+                      createClusterExternalSecret: false
+                      createClusterSecretStore: false
+                      createClusterGenerator: false
+                      createClusterPushSecret: false
+                      createPushSecret: false
+                      annotations:
+                        helm.sh/resource-policy: keep
+                    rbac:
+                      serviceAccountTokenCreate: false
+                      servicebindings:
+                        create: false
+                      aggregateToView: false
+                      aggregateToEdit: false
+                      aggregateToAdmin: false
+                    certController:
+                      rbac:
+                        create: false
+            {{- end }}
+            ---
+            {{- if or (and $authReady $baseOK $stages.eso) (getComposedResource . "storage-store-profile") }}
+            apiVersion: v1
+            kind: ConfigMap
+            metadata:
+              name: {{ $prefix }}-store
+              annotations:
+                gotemplating.fn.crossplane.io/composition-resource-name: storage-store-config
+                gotemplating.fn.crossplane.io/ready: "True"
+            data:
+              store.yaml: |
+                apiVersion: external-secrets.io/v1
+                kind: SecretStore
+                metadata:
+                  name: truenas
+                  namespace: platform-truenas-csi
+                spec:
+                  provider:
+                    openBao:
+                      server: https://secrets.svc.int.sbrtech.xyz
+                      namespace: platform
+                      path: kv
+                      version: v2
+                      auth:
+                        kubernetes:
+                          mountPath: {{ $storageID }}-k8s
+                          role: csi-reader
+                          serviceAccountRef:
+                            name: csi-reader
+                            audiences: ["https://kubernetes.default.svc.cluster.local"]
+                ---
+                apiVersion: external-secrets.io/v1
+                kind: ExternalSecret
+                metadata:
+                  name: truenas-api-credentials
+                  namespace: platform-truenas-csi
+                spec:
+                  refreshInterval: 1m
+                  secretStoreRef: {kind: SecretStore, name: truenas}
+                  target:
+                    name: truenas-api-credentials
+                    creationPolicy: Owner
+                  data:
+                    - secretKey: api-key
+                      remoteRef: {key: tenants/{{ $storageRef }}/driver, property: api-key}
+            ---
+            apiVersion: config.projectsveltos.io/v1beta1
+            kind: Profile
+            metadata:
+              name: {{ $prefix }}-store
+              annotations:
+                gotemplating.fn.crossplane.io/composition-resource-name: storage-store-profile
+                gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" $stages.store | quote }}
+            spec:
+              clusterRefs:
+                - {apiVersion: cluster.x-k8s.io/v1beta2, kind: Cluster, namespace: {{ $xr.metadata.namespace }}, name: {{ $xr.metadata.name }}}
+              syncMode: Continuous
+              policyRefs:
+                - {kind: ConfigMap, namespace: {{ $xr.metadata.namespace }}, name: {{ $prefix }}-store, deploymentType: Remote}
+              validateHealths:
+                - name: truenas-credential-ready
+                  featureID: Resources
+                  group: external-secrets.io
+                  version: v1
+                  kind: ExternalSecret
+                  namespace: platform-truenas-csi
+                  evaluateCEL:
+                    - name: synced
+                      rule: 'has(object.status) && has(object.status.conditions) && object.status.conditions.exists(c, c.type == "Ready" && c.status == "True")'
+            {{- end }}
+            ---
+            {{- if or (and $authReady $baseOK $stages.store (gt (len $hosts) 0)) (getComposedResource . "storage-csi-profile") }}
+            apiVersion: config.projectsveltos.io/v1beta1
+            kind: Profile
+            metadata:
+              name: {{ $prefix }}-csi
+              annotations:
+                gotemplating.fn.crossplane.io/composition-resource-name: storage-csi-profile
+                gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" $stages.csi | quote }}
+            spec:
+              clusterRefs:
+                - {apiVersion: cluster.x-k8s.io/v1beta2, kind: Cluster, namespace: {{ $xr.metadata.namespace }}, name: {{ $xr.metadata.name }}}
+              syncMode: Continuous
+              reloader: true
+              helmCharts:
+                - repositoryURL: https://raw.githubusercontent.com/truenas/truenas-csi/master/charts
+                  repositoryName: truenas-csi
+                  chartName: truenas-csi/truenas-csi
+                  chartVersion: "1.4.0"
+                  releaseName: truenas-csi
+                  releaseNamespace: platform-truenas-csi
+                  helmChartAction: Install
+                  options:
+                    wait: true
+                    timeout: 10m
+                    installOptions: {createNamespace: false}
+                  values: |
+                    fullnameOverride: truenas-csi
+                    driverName: csi.truenas.io
+                    kubeletDir: /var/lib/kubelet
+                    namespace:
+                      create: false
+                    truenas:
+                      url: wss://prodigy.infra.int.sbrtech.xyz/api/current
+                      defaultPool: ssd-pool
+                      nfsServer: 10.0.5.4
+                      insecureSkipTLS: false
+                      existingSecret: truenas-api-credentials
+                      existingSecretKey: api-key
+                    controller:
+                      podAnnotations:
+                        platform.sbrtech.xyz/credential-slot: {{ dig "status" "activeSlot" "a" ($storage | default dict) | quote }}
+                    node:
+                      podAnnotations:
+                        platform.sbrtech.xyz/credential-slot: {{ dig "status" "activeSlot" "a" ($storage | default dict) | quote }}
+                    storageClasses:
+                      - name: fast-file
+                        isDefault: false
+                        reclaimPolicy: Retain
+                        allowVolumeExpansion: true
+                        volumeBindingMode: Immediate
+                        parameters:
+                          protocol: nfs
+                          pool: ssd-pool
+                          datasetPath: k8s/tenant-{{ $storageRef }}/nfs
+                          compression: LZ4
+                          nfs.hosts: {{ join "," $hosts | quote }}
+                          nfs.rootSquash: "false"
+                          nfs.mountOptions: "hard,nfsvers=4.1"
+                    volumeSnapshotClass:
+                      enabled: false
+            {{- end }}
+            ---
+            apiVersion: meta.gotemplating.fn.crossplane.io/v1alpha1
+            kind: ExtraResources
+            requirements:
+              storage:
+                apiVersion: platform.sbrtech.xyz/v1alpha1
+                kind: TenantStorage
+                namespace: {{ $xr.metadata.namespace }}
+                matchName: {{ $storageRef }}
+              acl-profile:
+                apiVersion: config.projectsveltos.io/v1beta1
+                kind: ClusterProfile
+                matchName: platform-tenant-acl
+              acl-summary:
+                apiVersion: config.projectsveltos.io/v1beta1
+                kind: ClusterSummary
+                namespace: {{ $xr.metadata.namespace }}
+                matchName: {{ printf "platform-tenant-acl-capi-%s" $xr.metadata.name }}
+            {{- range $stage := list "base" "eso" "store" "csi" }}
+              {{ $stage }}-summary:
+                apiVersion: config.projectsveltos.io/v1beta1
+                kind: ClusterSummary
+                namespace: {{ $xr.metadata.namespace }}
+                matchName: {{ printf "p--%s-%s-capi-%s" $prefix $stage $xr.metadata.name }}
+            {{- end }}
             {{- end }}
