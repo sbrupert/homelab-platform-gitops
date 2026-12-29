@@ -28,7 +28,7 @@ spec:
           properties:
             spec:
               type: object
-              required: [clusterName, storageID, quotaGiB]
+              required: [clusterName, storageID, fastQuotaGiB, bulkQuotaGiB]
               properties:
                 clusterName:
                   description: Stable management-owned TenantCluster name in the same namespace.
@@ -46,13 +46,22 @@ spec:
                   x-kubernetes-validations:
                     - rule: self == oldSelf
                       message: The durable storage identity is immutable.
-                quotaGiB:
+                fastQuotaGiB:
+                  description: SSD pool quota on the durable tenant parent dataset, shared by child datasets.
                   type: integer
                   minimum: 5
                   maximum: 1024
                   x-kubernetes-validations:
                     - rule: self >= oldSelf
-                      message: Shrinking a data-bearing quota requires an explicit retirement or migration procedure.
+                      message: Shrinking a data-bearing fast quota requires an explicit retirement or migration procedure.
+                bulkQuotaGiB:
+                  description: Bulk pool quota on the durable tenant parent dataset, shared by child datasets.
+                  type: integer
+                  minimum: 5
+                  maximum: 1024
+                  x-kubernetes-validations:
+                    - rule: self >= oldSelf
+                      message: Shrinking a data-bearing bulk quota requires an explicit retirement or migration procedure.
                 access:
                   description: Independent platform security lock. Detached disables cluster authentication regardless of TenantCluster request, preserving storage and state; Attached allows the matching TenantCluster to request trust.
                   type: string

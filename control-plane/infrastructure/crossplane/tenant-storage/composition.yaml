@@ -38,7 +38,8 @@ spec:
             {{- $rotation := get $xr.spec "rotation" | default "A" -}}
             {{- $active := ternary "b" "a" (or (eq $rotation "OverlapB") (eq $rotation "B")) -}}
             {{- $slots := ternary (list "a" "b") (list $active) (has $rotation (list "OverlapA" "OverlapB")) -}}
-            {{- $quota := mul (int $xr.spec.quotaGiB) 1073741824 -}}
+            {{- $fastQuota := mul (int $xr.spec.fastQuotaGiB) 1073741824 -}}
+            {{- $bulkQuota := mul (int $xr.spec.bulkQuotaGiB) 1073741824 -}}
             {{- $key := getComposedResource . "transit-key" -}}
             {{- $policy := getComposedResource . "runtime-policy" -}}
             {{- $reader := getComposedResource . "reader-policy" -}}
@@ -84,8 +85,9 @@ spec:
               {{- range (get $c.metadata "ownerReferences" | default list) -}}
                 {{- if and (eq .kind "TenantCompute") (eq .uid $compute.metadata.uid) (eq .name $clusterName) -}}{{- $ownerOK = true -}}{{- end -}}
               {{- end -}}
-              {{- $ref := get $t.spec "storageRef" | default "" -}}
-              {{- $requested := and (dig "storageEnabled" true $t.spec) (eq (get $t.spec "storageAccess" | default "Attached") "Attached") -}}
+              {{- $storageSpec := dig "storage" dict $t.spec -}}
+              {{- $ref := get $storageSpec "ref" | default "" -}}
+              {{- $requested := and (dig "enabled" true $storageSpec) (dig "deletionProtection" true $t.spec) -}}
               {{- $identityOK := or (eq $ref $id) (and (not $ref) (eq (dig "metadata" "annotations" "platform.sbrtech.xyz/created-by-tenantcluster-uid" "" $xr) $t.metadata.uid)) -}}
               {{- if and $computeOwnerOK $ownerOK $requested $identityOK (not (get $compute.metadata "deletionTimestamp")) (not (get $c.metadata "deletionTimestamp")) (not (get $t.metadata "deletionTimestamp")) -}}
                 {{- with (dig "spec" "controlPlaneEndpoint" dict $c) -}}
@@ -412,11 +414,20 @@ spec:
                   }
                   resource "truenas_dataset" "storage" {
                     name = "ssd-pool/k8s/tenant-{{ $id }}"
-                    quota = {{ $quota }}
+                    quota = {{ $fastQuota }}
                     lifecycle { prevent_destroy = true }
                   }
                   resource "truenas_dataset" "nfs" {
                     name = "${truenas_dataset.storage.id}/nfs"
+                    lifecycle { prevent_destroy = true }
+                  }
+                  resource "truenas_dataset" "bulk_storage" {
+                    name = "bulk-pool/k8s/tenant-{{ $id }}"
+                    quota = {{ $bulkQuota }}
+                    lifecycle { prevent_destroy = true }
+                  }
+                  resource "truenas_dataset" "bulk_nfs" {
+                    name = "${truenas_dataset.bulk_storage.id}/nfs"
                     lifecycle { prevent_destroy = true }
                   }
                   resource "truenas_group" "csi" {
@@ -428,7 +439,7 @@ spec:
                     name = "csi-{{ $id }}"
                     local_groups = [truenas_group.csi.gid]
                     web_shell = false
-                    # CSI 1.4.0 is multi-transport; this StorageClass offers only NFS.
+                    # CSI 1.4.0 is multi-transport; these StorageClasses offer only NFS.
                     # iSCSI/NVMe startup discovery failures are nonfatal; do not grant
                     # those privileges until an explicitly approved transport needs them.
                     roles = ["DATASET_WRITE", "DATASET_DELETE", "POOL_READ", "ZFS_RESOURCE_READ", "SHARING_NFS_WRITE"]

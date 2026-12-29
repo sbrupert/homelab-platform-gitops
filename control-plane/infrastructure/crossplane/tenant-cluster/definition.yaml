@@ -24,49 +24,56 @@ spec:
           x-kubernetes-validations:
             - rule: self.metadata.name.matches('^[a-z]([-a-z0-9]{0,13}[a-z0-9])?$')
               message: Resource names must be 1-15 lowercase letters, digits or hyphens, start with a letter and end alphanumeric.
-            - rule: '!has(self.spec.storageRef) || self.spec.storageRef == self.metadata.name'
-              message: TenantCluster storageRef must match its own name.
+            - rule: '!has(self.spec.storage.ref) || self.spec.storage.ref == self.metadata.name'
+              message: TenantCluster storage.ref must match its own name.
           properties:
             spec:
               type: object
               required:
                 - managementIPv4Config
               x-kubernetes-validations:
-                - rule: has(self.storageRef) == has(oldSelf.storageRef) && (!has(self.storageRef) || self.storageRef == oldSelf.storageRef)
+                - rule: has(self.storage.ref) == has(oldSelf.storage.ref) && (!has(self.storage.ref) || self.storage.ref == oldSelf.storage.ref)
                   message: Changing storage identity on an existing TenantCluster requires an explicit migration.
-                - rule: self.storageEnabled == oldSelf.storageEnabled
+                - rule: self.storage.enabled == oldSelf.storage.enabled
                   message: Changing storage provisioning mode requires replacing the TenantCluster deliberately.
-                - rule: self.storageQuotaGiB == oldSelf.storageQuotaGiB
-                  message: Initial storage quota is immutable on TenantCluster; manage subsequent quota increases on TenantStorage.
-                - rule: self.storageEnabled || !has(self.storageRef)
+                - rule: self.storage.fastQuotaGiB == oldSelf.storage.fastQuotaGiB && self.storage.bulkQuotaGiB == oldSelf.storage.bulkQuotaGiB
+                  message: Initial pool quotas are immutable on TenantCluster; manage subsequent quota increases on TenantStorage.
+                - rule: self.storage.enabled || !has(self.storage.ref)
                   message: A compute-only TenantCluster cannot reference storage.
-                - rule: self.deletionProtection || !self.storageEnabled || self.storageAccess == 'Detached'
-                  message: Detach storage before authorizing removal of cluster deletion protection.
+                - rule: oldSelf.hasValue() || self.deletionProtection
+                  optionalOldSelf: true
+                  message: New TenantClusters must enable deletion protection; false is reserved for deliberate retirement.
               properties:
-                storageEnabled:
-                  description: Provision or attach durable storage by default; false creates compute only.
-                  type: boolean
-                  default: true
-                storageQuotaGiB:
-                  description: Initial quota for newly provisioned storage; ignored for existing storageRef or compute-only. Change subsequent quota on TenantStorage.
-                  type: integer
-                  minimum: 5
-                  maximum: 1024
-                  default: 100
-                storageAccess:
-                  description: Attached enables cluster trust; Detached revokes it without destroying storage. TenantStorage access is an independent security lock.
-                  type: string
-                  enum: [Attached, Detached]
-                  default: Attached
+                storage:
+                  description: Durable tenant storage creation or attachment.
+                  type: object
+                  default: {}
+                  properties:
+                    enabled:
+                      description: Provision or attach durable storage by default; false creates compute only.
+                      type: boolean
+                      default: true
+                    fastQuotaGiB:
+                      description: Initial SSD pool quota for new storage; ignored for an existing reference or compute-only. Grow the quota on TenantStorage.
+                      type: integer
+                      minimum: 5
+                      maximum: 1024
+                      default: 100
+                    bulkQuotaGiB:
+                      description: Initial bulk pool quota for new storage; ignored for an existing reference or compute-only. Grow the quota on TenantStorage.
+                      type: integer
+                      minimum: 5
+                      maximum: 1024
+                      default: 100
+                    ref:
+                      description: Omit to create storage named for this cluster; explicitly specify the same name to attach existing retained storage only.
+                      type: string
+                      maxLength: 15
+                      pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
                 deletionProtection:
-                  description: True creates the independent Usage guard. False stops guard creation after detachment; the operator must still explicitly remove Usage.
+                  description: True protects an active cluster. False initiates retirement and automatically detaches storage trust before releasing the guard wrapper. The operator must still explicitly remove the actual Usage.
                   type: boolean
                   default: true
-                storageRef:
-                  description: Omit to create storage named for this cluster; explicitly specify the same name to attach existing retained storage only.
-                  type: string
-                  maxLength: 15
-                  pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
                 managementIPv4Config:
                   type: object
                   description: >-
@@ -122,6 +129,7 @@ spec:
               type: object
               properties:
                 deletionProtected: {type: boolean}
+                retirementReady: {type: boolean}
                 securityReady: {type: boolean}
                 storage:
                   type: object

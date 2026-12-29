@@ -46,10 +46,11 @@ spec:
               {{- end -}}
             {{- end -}}
 
-            {{- $storageEnabled := dig "storageEnabled" true $spec -}}
-            {{- $storageAccess := get $spec "storageAccess" | default "Attached" -}}
+            {{- $storageSpec := dig "storage" dict $spec -}}
+            {{- $storageEnabled := dig "enabled" true $storageSpec -}}
             {{- $protect := dig "deletionProtection" true $spec -}}
-            {{- $explicitRef := get $spec "storageRef" | default "" -}}
+            {{- $storageAccess := ternary "Attached" "Detached" $protect -}}
+            {{- $explicitRef := get $storageSpec "ref" | default "" -}}
             {{- $storageRef := ternary ($explicitRef | default $xr.metadata.name) "" $storageEnabled -}}
             {{- $storageWrapper := getComposedResource . "storage-object" -}}
             {{- $storageGuardWrapper := getComposedResource . "storage-guard-object" -}}
@@ -61,7 +62,7 @@ spec:
               {{- $items := getExtraResources . "storage" -}}
               {{- if eq (len $items) 1 -}}
                 {{- $storage = (index $items 0).resource -}}
-                {{- if and (not $explicitRef) (ne (dig "metadata" "annotations" "platform.sbrtech.xyz/created-by-tenantcluster-uid" "" $storage) $xr.metadata.uid) -}}{{ fail "Existing TenantStorage requires explicit storageRef; refusing implicit adoption" }}{{- end -}}
+                {{- if and (not $explicitRef) (ne (dig "metadata" "annotations" "platform.sbrtech.xyz/created-by-tenantcluster-uid" "" $storage) $xr.metadata.uid) -}}{{ fail "Existing TenantStorage requires explicit storage.ref; refusing implicit adoption" }}{{- end -}}
                 {{- if get $storage.metadata "deletionTimestamp" -}}{{ fail "TenantStorage is being deleted; refusing attachment" }}{{- end -}}
                 {{- if ne (dig "spec" "clusterName" "" $storage) $xr.metadata.name -}}{{ fail "TenantStorage is bound to a different TenantCluster" }}{{- end -}}
                 {{- $durableID = dig "spec" "storageID" "" $storage -}}
@@ -192,9 +193,14 @@ spec:
             {{- $storageState = and $authReady $baseOK $stages.base $stages.eso $stages.store $stages.csi -}}
 
             {{- end -}}
-            # Create independent guards and storage using create-only provider Objects.
-            # The wrappers are composed; their targets have no TC owner reference.
-            {{- if $protect }}
+            {{- $provisioningObjects := getExtraResources . "storage-provisioning-object" -}}
+            {{- $neverProvisioned := and (empty $storage) (empty $compute) (empty $storageWrapper) (eq (len $provisioningObjects) 0) -}}
+            {{- $retirementReady := and (not $protect) (or (not $storageEnabled) $detachedReady $neverProvisioned) -}}
+            # In a normal retirement, retain the TC guard wrapper until the current
+            # Workspace confirms removal of cluster authentication. An incomplete
+            # first provision must also relinquish any pending create-only wrapper.
+            # The actual Usage remains independent and requires explicit removal.
+            {{- if not $retirementReady }}
             apiVersion: kubernetes.m.crossplane.io/v1alpha1
             kind: Object
             metadata:
@@ -233,7 +239,7 @@ spec:
                     replayDeletion: false
             ---
             {{- end }}
-            {{- if and $storageRef (not $explicitRef) (or (and $protect $guardReady) $storageWrapper) }}
+            {{- if and $storageRef (not $explicitRef) (or (and $protect $guardReady) (and $storageWrapper $storage)) }}
             apiVersion: kubernetes.m.crossplane.io/v1alpha1
             kind: Object
             metadata:
@@ -269,11 +275,12 @@ spec:
                   spec:
                     clusterName: {{ $xr.metadata.name | quote }}
                     storageID: {{ $durableID | quote }}
-                    quotaGiB: {{ dig "storageQuotaGiB" 100 $spec }}
+                    fastQuotaGiB: {{ dig "fastQuotaGiB" 100 $storageSpec }}
+                    bulkQuotaGiB: {{ dig "bulkQuotaGiB" 100 $storageSpec }}
                     access: Attached
             ---
             {{- end }}
-            {{- if and $storageRef (not $explicitRef) (or (and $protect $guardReady $storage) $storageGuardWrapper) }}
+            {{- if and $storageRef (not $explicitRef) (or (and $guardReady $storage) $storageGuardWrapper) }}
             apiVersion: kubernetes.m.crossplane.io/v1alpha1
             kind: Object
             metadata:
@@ -327,16 +334,17 @@ spec:
                 gotemplating.fn.crossplane.io/composition-resource-name: compute
                 gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" $ready | quote }}
             spec:
-            {{ omit $spec "crossplane" "storageRef" "storageEnabled" "storageQuotaGiB" "storageAccess" "deletionProtection" | toYaml | indent 2 }}
+            {{ omit $spec "crossplane" "storage" "deletionProtection" | toYaml | indent 2 }}
             ---
             {{- end }}
             apiVersion: platform.sbrtech.xyz/v1alpha1
             kind: TenantCluster
             metadata:
               annotations:
-                gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" (and $guardReady $ready $baseOK (or (not $storageRef) $storageState)) | quote }}
+                gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" (and $protect $guardReady $ready $baseOK (or (not $storageRef) $storageState)) | quote }}
             status:
               deletionProtected: {{ $guardReady }}
+              retirementReady: {{ $retirementReady }}
               securityReady: {{ $baseOK }}
             {{- if $storageRef }}
               storage:
@@ -759,6 +767,19 @@ spec:
                           nfs.networks: "10.0.5.0/24"
                           nfs.rootSquash: "false"
                           nfs.mountOptions: "hard,nfsvers=4.1"
+                      - name: bulk-file
+                        isDefault: false
+                        reclaimPolicy: Retain
+                        allowVolumeExpansion: true
+                        volumeBindingMode: Immediate
+                        parameters:
+                          protocol: nfs
+                          pool: bulk-pool
+                          datasetPath: k8s/tenant-{{ $durableID }}/nfs
+                          compression: LZ4
+                          nfs.networks: "10.0.5.0/24"
+                          nfs.rootSquash: "false"
+                          nfs.mountOptions: "hard,nfsvers=4.1"
                     volumeSnapshotClass:
                       enabled: false
             {{- end }}
@@ -807,6 +828,13 @@ spec:
                 kind: Usage
                 namespace: {{ $xr.metadata.namespace }}
                 matchName: {{ printf "%s-storage-guard" $storageRef }}
+            {{- if not $explicitRef }}
+              storage-provisioning-object:
+                apiVersion: kubernetes.m.crossplane.io/v1alpha1
+                kind: Object
+                namespace: {{ $xr.metadata.namespace }}
+                matchName: {{ printf "%s-storage" $xr.metadata.name }}
+            {{- end }}
             {{- range $stage := list "base" "eso" "store" "csi" }}
               {{ $stage }}-summary:
                 apiVersion: config.projectsveltos.io/v1beta1
