@@ -431,7 +431,7 @@ spec:
                     default = ""
                   }
                   resource "truenas_dataset" "storage" {
-                    name = "ssd-pool/k8s/tenant-{{ $id }}"
+                    name = "ssd-pool/k8s/tenants/{{ $id }}"
                     quota = {{ $fastQuota }}
                     lifecycle { prevent_destroy = true }
                   }
@@ -440,7 +440,7 @@ spec:
                     lifecycle { prevent_destroy = true }
                   }
                   resource "truenas_dataset" "bulk_storage" {
-                    name = "bulk-pool/k8s/tenant-{{ $id }}"
+                    name = "bulk-pool/k8s/tenants/{{ $id }}"
                     quota = {{ $bulkQuota }}
                     lifecycle { prevent_destroy = true }
                   }
