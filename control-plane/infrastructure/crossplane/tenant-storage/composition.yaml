@@ -177,12 +177,28 @@ spec:
                   path "auth/token/lookup-self" { capabilities = ["read"] }
                   path "sys/mounts/kv" { capabilities = ["read"] }
                   path "sys/auth" { capabilities = ["read"] }
-                  path "sys/auth/{{ $authMount }}" { capabilities = ["create", "read", "update", "delete", "sudo"] }
+                  path "sys/auth/{{ $authMount }}" {
+                    capabilities = ["create", "read", "update", "delete", "sudo"]
+                    allowed_parameters = {
+                      "type" = ["kubernetes"]
+                      "*" = []
+                    }
+                  }
                   path "sys/auth/{{ $authMount }}/tune" { capabilities = ["read", "update", "sudo"] }
                   path "sys/mounts/auth/{{ $authMount }}" { capabilities = ["read"] }
                   path "sys/mounts/auth/{{ $authMount }}/tune" { capabilities = ["read"] }
                   path "auth/{{ $authMount }}/config" { capabilities = ["create", "read", "update", "delete"] }
-                  path "auth/{{ $authMount }}/role/csi-reader" { capabilities = ["create", "read", "update", "delete"] }
+                  # A path-specific role write without parameter constraints
+                  # could grant another tenant's policy through this auth mount.
+                  path "auth/{{ $authMount }}/role/csi-reader" {
+                    capabilities = ["create", "read", "update", "delete"]
+                    allowed_parameters = {
+                      "token_policies" = ["{{ $externalReader }}", ["{{ $externalReader }}"]]
+                      "token_no_default_policy" = [true]
+                      "*" = []
+                    }
+                    denied_parameters = { "policies" = [] }
+                  }
             ---
             {{- end }}
             {{- if or $guardReady $reader }}
@@ -341,6 +357,8 @@ spec:
                 gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" $ready.workspace | quote }}
                 platform.sbrtech.xyz/auth-cluster-uid: {{ $authUID | quote }}
                 platform.sbrtech.xyz/rotation: {{ $rotation | quote }}
+                platform.sbrtech.xyz/fast-quota-gib: {{ $xr.spec.fastQuotaGiB | toString | quote }}
+                platform.sbrtech.xyz/bulk-quota-gib: {{ $xr.spec.bulkQuotaGiB | toString | quote }}
             spec:
               managementPolicies: [Observe, Create, Update]
               providerConfigRef: {kind: ProviderConfig, name: {{ $workspaceName }}}
@@ -514,7 +532,7 @@ spec:
                 {{- if and (eq .type "Synced") (eq .status "True") (gt $generation 0) (eq (int (get . "observedGeneration" | default 0)) $generation) -}}{{- $workspaceObservedGeneration = true -}}{{- end -}}
               {{- end -}}
             {{- end -}}
-            {{- $workspaceCurrent := and $ready.workspace $workspaceObservedGeneration (not (empty $workspace)) (eq (dig "metadata" "annotations" "platform.sbrtech.xyz/auth-cluster-uid" "" $workspace) $authUID) (eq (dig "metadata" "annotations" "platform.sbrtech.xyz/rotation" "" $workspace) $rotation) }}
+            {{- $workspaceCurrent := and $ready.workspace $workspaceObservedGeneration (not (empty $workspace)) (eq (dig "metadata" "annotations" "platform.sbrtech.xyz/auth-cluster-uid" "" $workspace) $authUID) (eq (dig "metadata" "annotations" "platform.sbrtech.xyz/rotation" "" $workspace) $rotation) (eq (dig "metadata" "annotations" "platform.sbrtech.xyz/fast-quota-gib" "" $workspace) (toString $xr.spec.fastQuotaGiB)) (eq (dig "metadata" "annotations" "platform.sbrtech.xyz/bulk-quota-gib" "" $workspace) (toString $xr.spec.bulkQuotaGiB)) }}
             apiVersion: platform.sbrtech.xyz/v1alpha1
             kind: TenantStorage
             metadata:
