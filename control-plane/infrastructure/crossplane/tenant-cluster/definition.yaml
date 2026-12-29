@@ -34,9 +34,36 @@ spec:
               x-kubernetes-validations:
                 - rule: has(self.storageRef) == has(oldSelf.storageRef) && (!has(self.storageRef) || self.storageRef == oldSelf.storageRef)
                   message: Changing storage identity on an existing TenantCluster requires an explicit migration.
+                - rule: self.storageEnabled == oldSelf.storageEnabled
+                  message: Changing storage provisioning mode requires replacing the TenantCluster deliberately.
+                - rule: self.storageQuotaGiB == oldSelf.storageQuotaGiB
+                  message: Initial storage quota is immutable on TenantCluster; manage subsequent quota increases on TenantStorage.
+                - rule: self.storageEnabled || !has(self.storageRef)
+                  message: A compute-only TenantCluster cannot reference storage.
+                - rule: self.deletionProtection || !self.storageEnabled || self.storageAccess == 'Detached'
+                  message: Detach storage before authorizing removal of cluster deletion protection.
               properties:
+                storageEnabled:
+                  description: Provision or attach durable storage by default; false creates compute only.
+                  type: boolean
+                  default: true
+                storageQuotaGiB:
+                  description: Initial quota for newly provisioned storage; ignored for existing storageRef or compute-only. Change subsequent quota on TenantStorage.
+                  type: integer
+                  minimum: 5
+                  maximum: 1024
+                  default: 100
+                storageAccess:
+                  description: Attached enables cluster trust; Detached revokes it without destroying storage. TenantStorage access is an independent security lock.
+                  type: string
+                  enum: [Attached, Detached]
+                  default: Attached
+                deletionProtection:
+                  description: True creates the independent Usage guard. False stops guard creation after detachment; the operator must still explicitly remove Usage.
+                  type: boolean
+                  default: true
                 storageRef:
-                  description: Optional reference to an independently managed durable TenantStorage in the trusted platform-tenants namespace; must match this TenantCluster name.
+                  description: Omit to create storage named for this cluster; explicitly specify the same name to attach existing retained storage only.
                   type: string
                   maxLength: 15
                   pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
@@ -100,6 +127,10 @@ spec:
                   type: object
                   properties:
                     name: {type: string}
+                    access: {type: string}
+                    deletionProtected: {type: boolean}
+                    detachedReady: {type: boolean}
+                    reason: {type: string}
                     credentialReady: {type: boolean}
                     baseReady: {type: boolean}
                     esoReady: {type: boolean}

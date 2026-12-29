@@ -8,7 +8,6 @@ metadata:
 spec:
   dependsOn:
     - name: infrastructure-tenant-compute-api
-    - name: infrastructure-tenant-cluster-api
     - name: infrastructure-openbao-config
     - name: infrastructure-external-secrets-configs
   interval: 10m

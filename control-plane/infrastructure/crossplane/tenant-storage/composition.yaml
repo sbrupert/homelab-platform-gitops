@@ -84,7 +84,10 @@ spec:
               {{- range (get $c.metadata "ownerReferences" | default list) -}}
                 {{- if and (eq .kind "TenantCompute") (eq .uid $compute.metadata.uid) (eq .name $clusterName) -}}{{- $ownerOK = true -}}{{- end -}}
               {{- end -}}
-              {{- if and $computeOwnerOK $ownerOK (eq (get $t.spec "storageRef") $id) (not (get $compute.metadata "deletionTimestamp")) (not (get $c.metadata "deletionTimestamp")) (not (get $t.metadata "deletionTimestamp")) -}}
+              {{- $ref := get $t.spec "storageRef" | default "" -}}
+              {{- $requested := and (dig "storageEnabled" true $t.spec) (eq (get $t.spec "storageAccess" | default "Attached") "Attached") -}}
+              {{- $identityOK := or (eq $ref $id) (and (not $ref) (eq (dig "metadata" "annotations" "platform.sbrtech.xyz/created-by-tenantcluster-uid" "" $xr) $t.metadata.uid)) -}}
+              {{- if and $computeOwnerOK $ownerOK $requested $identityOK (not (get $compute.metadata "deletionTimestamp")) (not (get $c.metadata "deletionTimestamp")) (not (get $t.metadata "deletionTimestamp")) -}}
                 {{- with (dig "spec" "controlPlaneEndpoint" dict $c) -}}
                   {{- if and (get . "host") (get . "port") -}}
                     {{- $authUID = $c.metadata.uid -}}

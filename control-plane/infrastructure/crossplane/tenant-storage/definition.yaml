@@ -54,7 +54,7 @@ spec:
                     - rule: self >= oldSelf
                       message: Shrinking a data-bearing quota requires an explicit retirement or migration procedure.
                 access:
-                  description: Detached disables cluster authentication while preserving storage and state. Reattach requires an explicit review.
+                  description: Independent platform security lock. Detached disables cluster authentication regardless of TenantCluster request, preserving storage and state; Attached allows the matching TenantCluster to request trust.
                   type: string
                   enum: [Detached, Attached]
                   default: Detached

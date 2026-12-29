@@ -20,3 +20,34 @@ rules:
       - update
       - patch
       - delete
+
+---
+# Additional target authority only. Crossplane's package RBAC manager grants
+# provider runtimes broader system Secret/ConfigMap/Event/Lease permissions;
+# this provider is therefore a trusted management-plane component.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: tenant-lifecycle-create-only
+  namespace: platform-tenants
+rules:
+  - apiGroups: [platform.sbrtech.xyz]
+    resources: [tenantstorages]
+    verbs: [get, list, watch, create]
+  - apiGroups: [protection.crossplane.io]
+    resources: [usages]
+    verbs: [get, list, watch, create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: tenant-lifecycle-create-only
+  namespace: platform-tenants
+subjects:
+  - kind: ServiceAccount
+    name: tenant-lifecycle
+    namespace: crossplane-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: tenant-lifecycle-create-only

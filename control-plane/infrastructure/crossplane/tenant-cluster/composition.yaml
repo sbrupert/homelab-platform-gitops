@@ -46,7 +46,14 @@ spec:
               {{- end -}}
             {{- end -}}
 
-            {{- $storageRef := get $spec "storageRef" | default "" -}}
+            {{- $storageEnabled := dig "storageEnabled" true $spec -}}
+            {{- $storageAccess := get $spec "storageAccess" | default "Attached" -}}
+            {{- $protect := dig "deletionProtection" true $spec -}}
+            {{- $explicitRef := get $spec "storageRef" | default "" -}}
+            {{- $storageRef := ternary ($explicitRef | default $xr.metadata.name) "" $storageEnabled -}}
+            {{- $storageWrapper := getComposedResource . "storage-object" -}}
+            {{- $storageGuardWrapper := getComposedResource . "storage-guard-object" -}}
+            {{- if and (not $storageEnabled) $explicitRef -}}{{ fail "Compute-only TenantCluster cannot reference TenantStorage" }}{{- end -}}
             {{- $storage := dict -}}
             {{- $durableID := $storageRef -}}
             {{- if $storageRef -}}
@@ -54,9 +61,23 @@ spec:
               {{- $items := getExtraResources . "storage" -}}
               {{- if eq (len $items) 1 -}}
                 {{- $storage = (index $items 0).resource -}}
+                {{- if and (not $explicitRef) (ne (dig "metadata" "annotations" "platform.sbrtech.xyz/created-by-tenantcluster-uid" "" $storage) $xr.metadata.uid) -}}{{ fail "Existing TenantStorage requires explicit storageRef; refusing implicit adoption" }}{{- end -}}
+                {{- if get $storage.metadata "deletionTimestamp" -}}{{ fail "TenantStorage is being deleted; refusing attachment" }}{{- end -}}
                 {{- if ne (dig "spec" "clusterName" "" $storage) $xr.metadata.name -}}{{ fail "TenantStorage is bound to a different TenantCluster" }}{{- end -}}
                 {{- $durableID = dig "spec" "storageID" "" $storage -}}
                 {{- if ne $durableID $storageRef -}}{{ fail "TenantStorage durable ID must match its name in platform-tenants" }}{{- end -}}
+              {{- end -}}
+            {{- end -}}
+            {{- $storageGuardReady := false -}}
+            {{- if $storage -}}
+              {{- $storageGuards := getExtraResources . "storage-deletion-guard" -}}
+              {{- if eq (len $storageGuards) 1 -}}
+                {{- $g := (index $storageGuards 0).resource -}}
+                {{- if and (not (get $g.metadata "deletionTimestamp")) (eq (dig "spec" "of" "apiVersion" "" $g) "platform.sbrtech.xyz/v1alpha1") (eq (dig "spec" "of" "kind" "" $g) "TenantStorage") (eq (dig "spec" "of" "resourceRef" "name" "" $g) $storageRef) (not (dig "spec" "replayDeletion" false $g)) (not (get $g.spec "by")) (not (get $g.metadata "ownerReferences")) (eq (dig "metadata" "labels" "crossplane.io/in-use" "" $storage) "true") -}}
+                  {{- range (dig "status" "conditions" (list) $g) -}}
+                    {{- if and (eq .type "Ready") (eq .status "True") -}}{{- $storageGuardReady = true -}}{{- end -}}
+                  {{- end -}}
+                {{- end -}}
               {{- end -}}
             {{- end -}}
             {{- $ready := false -}}
@@ -103,6 +124,7 @@ spec:
                 "reason" $reason "message" $message) $stage) -}}
             {{- end }}
             {{- $storageState := false -}}
+            {{- $detachedReady := false -}}
             {{- $stages := dict "base" false "eso" false "store" false "csi" false -}}
             {{- $authReady := false -}}
             {{- $baseOK := false -}}
@@ -142,10 +164,11 @@ spec:
             {{- $profileNames := dict "base" (printf "%s-base" $integration) "eso" (printf "%s-eso" $xr.metadata.name) "store" (printf "%s-secret-sync" $integration) "csi" $integration -}}
             {{- $authMount := printf "tenant-storage-%s-k8s" $durableID -}}
             {{- if $storageRef }}
-            {{- $storageReady := and (not (empty $storage)) (dig "status" "storageReady" false $storage) -}}
+            {{- $storageReady := and $storageGuardReady (dig "status" "storageReady" false $storage) -}}
+            {{- $detachedReady = and (eq $storageAccess "Detached") $storageReady (eq (dig "status" "authClusterUID" "" $storage) "") (not (dig "status" "authReady" false $storage)) -}}
             {{- $clusterUID := "" -}}
             {{- with $cluster -}}{{- $clusterUID = get .metadata "uid" | default "" -}}{{- end -}}
-            {{- $authReady = and $storageReady (ne $clusterUID "") (dig "status" "authReady" false $storage) (eq (dig "status" "authClusterUID" "" $storage) $clusterUID) -}}
+            {{- $authReady = and (eq $storageAccess "Attached") $storageReady (ne $clusterUID "") (dig "status" "authReady" false $storage) (eq (dig "status" "authClusterUID" "" $storage) $clusterUID) -}}
             {{- range $stage := list (dict "name" "base" "features" (list "Resources")) (dict "name" "eso" "features" (list "Helm")) (dict "name" "store" "features" (list "Resources")) (dict "name" "csi" "features" (list "Helm")) -}}
               {{- $observed := getComposedResource $ (printf "storage-%s-profile" $stage.name) -}}
               {{- $summaries := getExtraResources $ (printf "%s-summary" $stage.name) -}}
@@ -169,7 +192,129 @@ spec:
             {{- $storageState = and $authReady $baseOK $stages.base $stages.eso $stages.store $stages.csi -}}
 
             {{- end -}}
-            {{- if or $guardReady $compute }}
+            # Create independent guards and storage using create-only provider Objects.
+            # The wrappers are composed; their targets have no TC owner reference.
+            {{- if $protect }}
+            apiVersion: kubernetes.m.crossplane.io/v1alpha1
+            kind: Object
+            metadata:
+              name: {{ printf "%s-cluster-guard" $xr.metadata.name | quote }}
+              namespace: {{ $xr.metadata.namespace | quote }}
+              labels:
+                platform.sbrtech.xyz/tenant-cluster: {{ $xr.metadata.name | quote }}
+                platform.sbrtech.xyz/integration: lifecycle-guard
+              annotations:
+                gotemplating.fn.crossplane.io/composition-resource-name: cluster-guard-object
+                gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" $guardReady | quote }}
+            spec:
+              managementPolicies: [Observe, Create]
+              providerConfigRef:
+                kind: ProviderConfig
+                name: tenant-lifecycle
+              readiness:
+                policy: SuccessfulCreate
+              forProvider:
+                manifest:
+                  apiVersion: protection.crossplane.io/v1beta1
+                  kind: Usage
+                  metadata:
+                    name: {{ printf "%s-cluster-guard" $xr.metadata.name | quote }}
+                    namespace: {{ $xr.metadata.namespace | quote }}
+                    labels:
+                      platform.sbrtech.xyz/tenant-cluster: {{ $xr.metadata.name | quote }}
+                      platform.sbrtech.xyz/integration: lifecycle-guard
+                  spec:
+                    of:
+                      apiVersion: platform.sbrtech.xyz/v1alpha1
+                      kind: TenantCluster
+                      resourceRef:
+                        name: {{ $xr.metadata.name | quote }}
+                    reason: Protect tenant compute from accidental deletion
+                    replayDeletion: false
+            ---
+            {{- end }}
+            {{- if and $storageRef (not $explicitRef) (or (and $protect $guardReady) $storageWrapper) }}
+            apiVersion: kubernetes.m.crossplane.io/v1alpha1
+            kind: Object
+            metadata:
+              name: {{ printf "%s-storage" $xr.metadata.name | quote }}
+              namespace: {{ $xr.metadata.namespace | quote }}
+              labels:
+                platform.sbrtech.xyz/tenant-cluster: {{ $xr.metadata.name | quote }}
+                platform.sbrtech.xyz/integration: truenas-csi
+                platform.sbrtech.xyz/storage-id: {{ $durableID | quote }}
+              annotations:
+                gotemplating.fn.crossplane.io/composition-resource-name: storage-object
+                gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" (not (empty $storage)) | quote }}
+            spec:
+              managementPolicies: [Observe, Create]
+              providerConfigRef:
+                kind: ProviderConfig
+                name: tenant-lifecycle
+              readiness:
+                policy: SuccessfulCreate
+              forProvider:
+                manifest:
+                  apiVersion: platform.sbrtech.xyz/v1alpha1
+                  kind: TenantStorage
+                  metadata:
+                    name: {{ $storageRef | quote }}
+                    namespace: {{ $xr.metadata.namespace | quote }}
+                    annotations:
+                      platform.sbrtech.xyz/created-by-tenantcluster-uid: {{ $xr.metadata.uid | quote }}
+                    labels:
+                      platform.sbrtech.xyz/tenant-cluster: {{ $xr.metadata.name | quote }}
+                      platform.sbrtech.xyz/integration: truenas-csi
+                      platform.sbrtech.xyz/storage-id: {{ $durableID | quote }}
+                  spec:
+                    clusterName: {{ $xr.metadata.name | quote }}
+                    storageID: {{ $durableID | quote }}
+                    quotaGiB: {{ dig "storageQuotaGiB" 100 $spec }}
+                    access: Attached
+            ---
+            {{- end }}
+            {{- if and $storageRef (not $explicitRef) (or (and $protect $guardReady $storage) $storageGuardWrapper) }}
+            apiVersion: kubernetes.m.crossplane.io/v1alpha1
+            kind: Object
+            metadata:
+              name: {{ printf "%s-storage-guard" $xr.metadata.name | quote }}
+              namespace: {{ $xr.metadata.namespace | quote }}
+              labels:
+                platform.sbrtech.xyz/tenant-cluster: {{ $xr.metadata.name | quote }}
+                platform.sbrtech.xyz/integration: lifecycle-guard
+                platform.sbrtech.xyz/storage-id: {{ $durableID | quote }}
+              annotations:
+                gotemplating.fn.crossplane.io/composition-resource-name: storage-guard-object
+                gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" $storageGuardReady | quote }}
+            spec:
+              managementPolicies: [Observe, Create]
+              providerConfigRef:
+                kind: ProviderConfig
+                name: tenant-lifecycle
+              readiness:
+                policy: SuccessfulCreate
+              forProvider:
+                manifest:
+                  apiVersion: protection.crossplane.io/v1beta1
+                  kind: Usage
+                  metadata:
+                    name: {{ printf "%s-storage-guard" $xr.metadata.name | quote }}
+                    namespace: {{ $xr.metadata.namespace | quote }}
+                    labels:
+                      platform.sbrtech.xyz/tenant-cluster: {{ $xr.metadata.name | quote }}
+                      platform.sbrtech.xyz/integration: lifecycle-guard
+                      platform.sbrtech.xyz/storage-id: {{ $durableID | quote }}
+                  spec:
+                    of:
+                      apiVersion: platform.sbrtech.xyz/v1alpha1
+                      kind: TenantStorage
+                      resourceRef:
+                        name: {{ $storageRef | quote }}
+                    reason: Protect durable tenant storage from accidental deletion
+                    replayDeletion: false
+            ---
+            {{- end }}
+            {{- if or (and $protect $guardReady (or (not $storageEnabled) $storageGuardReady)) $compute }}
             apiVersion: platform.sbrtech.xyz/v1alpha1
             kind: TenantCompute
             metadata:
@@ -182,7 +327,7 @@ spec:
                 gotemplating.fn.crossplane.io/composition-resource-name: compute
                 gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" $ready | quote }}
             spec:
-            {{ omit $spec "crossplane" "storageRef" | toYaml | indent 2 }}
+            {{ omit $spec "crossplane" "storageRef" "storageEnabled" "storageQuotaGiB" "storageAccess" "deletionProtection" | toYaml | indent 2 }}
             ---
             {{- end }}
             apiVersion: platform.sbrtech.xyz/v1alpha1
@@ -196,6 +341,10 @@ spec:
             {{- if $storageRef }}
               storage:
                 name: {{ $storageRef | quote }}
+                access: {{ $storageAccess | quote }}
+                deletionProtected: {{ $storageGuardReady }}
+                detachedReady: {{ $detachedReady }}
+                reason: {{ ternary (ternary "Detached" "Detaching" $detachedReady) (ternary "StorageReady" (ternary "StoragePending" "StorageReferenceNotFound" (or (not $explicitRef) (not (empty $storage)))) $storageState) (eq $storageAccess "Detached") | quote }}
                 credentialReady: {{ $authReady }}
                 baseReady: {{ $stages.base }}
                 esoReady: {{ $stages.eso }}
@@ -653,6 +802,11 @@ spec:
                 kind: TenantStorage
                 namespace: {{ $xr.metadata.namespace }}
                 matchName: {{ $storageRef }}
+              storage-deletion-guard:
+                apiVersion: protection.crossplane.io/v1beta1
+                kind: Usage
+                namespace: {{ $xr.metadata.namespace }}
+                matchName: {{ printf "%s-storage-guard" $storageRef }}
             {{- range $stage := list "base" "eso" "store" "csi" }}
               {{ $stage }}-summary:
                 apiVersion: config.projectsveltos.io/v1beta1
