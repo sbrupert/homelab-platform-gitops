@@ -59,13 +59,13 @@ spec:
                   enum: [Detached, Attached]
                   default: Detached
                 rotation:
-                  description: Stage overlapping keys, verify ESO and CSI rollout, then remove the old key. Never skip the overlap.
+                  description: Stage overlapping keys, verify ESO and CSI rollout, then remove the old key. Switch between overlap stages to recover without deleting either key.
                   type: string
                   enum: [A, OverlapB, B, OverlapA]
                   default: A
                   x-kubernetes-validations:
-                    - rule: self == oldSelf || (oldSelf == 'A' && self == 'OverlapB') || (oldSelf == 'OverlapB' && self == 'B') || (oldSelf == 'B' && self == 'OverlapA') || (oldSelf == 'OverlapA' && self == 'A')
-                      message: Credential rotation must progress through the explicit overlap phase.
+                    - rule: self == oldSelf || (oldSelf == 'A' && self == 'OverlapB') || (oldSelf == 'OverlapB' && (self == 'B' || self == 'OverlapA')) || (oldSelf == 'B' && self == 'OverlapA') || (oldSelf == 'OverlapA' && (self == 'A' || self == 'OverlapB'))
+                      message: Credential rotation must use the explicit overlap phases; either overlap may switch to the other before retiring a key.
             status:
               type: object
               properties:
