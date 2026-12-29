@@ -89,15 +89,69 @@ The operator must verify both guards are Ready and deletion dry-runs are rejecte
 
 - **Worker replacement:** use normal CAPI replacement/drain; keep Kamaji/control plane and Kubernetes PV/PVC objects. Reserve enough management IPs and surge capacity for replacement. A single worker may need a temporary second worker because the Kyverno PDB otherwise blocks drain; do not bypass it.
 - **Clean compute rebuild/retirement:** detach TenantStorage, wait for current Workspace reconciliation and verify former JWT/session denial. With separately approved compute retirement, remove only the TC guard and then TC; nested Compute/CAPI and cluster-specific add-ons disappear. Keep TS, TS guard, Workspace/state/key/KV and datasets. Recreate the TC and its guard with the same name/reference, attach storage, and verify fresh auth, ESO and CSI. The rehearsal recovered one retained PVC manually via an exact, trusted volumeHandle and prebound claim. Bulk claim/volume inventory and automated restore are future work. After compromise, quarantine/evaluate retained data before restoring it.
-- **Credential rotation:** stages A → OverlapB → B → OverlapA → A. The overlap creates a replacement key, publishes it while retaining the previous key, then ESO and CSI roll. Verify fresh ESO value, CSI Pod rollout and a new PVC/read-write before explicitly authorizing retirement of the old key. State/plan encryption remains enforced. The transition guard prevents skipping overlap, not premature retirement after an unhealthy rollout.
-- **Storage destruction:** separate explicit authorization, not TC deletion or ordinary rollback. Drain/remove claims, determine backup/retention, detach and revoke access, review a native destroy plan for the exact storage identity, then release TS protection. The durable Workspace and key have no Delete management policy; data-bearing resources have prevent_destroy. This commit intentionally does not automate irreversible destruction or key deletion.
+- **Credential rotation:** stages A → OverlapB → B → OverlapA → A. Both keys coexist during overlap. Follow the verification checkpoints below; the transition guard does not prove CSI adopted the new key.
+- **Storage destruction:** separate explicit authorization, not TC deletion or ordinary rollback. The durable Workspace and key have no Delete management policy; data-bearing resources have prevent_destroy. Follow the separately approved native retirement procedure below. This PR does not automate irreversible destruction or key deletion.
 - **Residual risk:** TrueNAS CSI has method-wide API permissions; a compromised CSI key can reach other dataset metadata, and a compromised node lies outside Cilium's workload boundary. Do not claim driver/node compromise isolation. OpenBao HA/failover and this residual risk require acceptance/mitigation before real workload migration.
+
+## Credential rotation checkpoints
+
+Use the native Workspace rotation state machine; no direct Secret edits or secret values in logs. During overlap both A and B keys coexist and the selected key is published to KV. Rotation is **not complete** merely because the Workspace reports Ready.
+
+1. Confirm existing CSI and retained PVC read/write. Record the old key name/ID (metadata only), current Workspace generation, ExternalSecret refresh time and CSI Deployment/DaemonSet rollout status. Approve A → OverlapB or B → OverlapA.
+2. Wait for the current Workspace generation to reconcile; confirm both API keys exist and identity/slot annotations are current. Verify ExternalSecret refreshed **after** publication, the protected Secret changed (metadata only), and CSI controller/node rollouts completed. A stale Ready condition is not evidence of adoption.
+3. Use a disposable PVC to verify create, mount/read/write, expansion where supported and deletion. Use TrueNAS audit/key identity metadata where available to confirm the replacement key is used; do not extract API-key values. Check existing volume operations and absence of authentication failures.
+4. Only on success and separate explicit authorization transition to B or A to retire the old key. Verify the former key is absent/revoked by exact ID, replacement continues working, encryption remains effective, and no unrelated resources changed. If overlap fails, preserve both keys and stop; do not advance a retirement phase to get back to the former slot.
+
+## Deliberate storage destruction (separate authorization required)
+
+Normal compositions retain datasets, Workspace state and Transit keys; deleting a TenantCluster or releasing a TenantStorage Usage guard is not a destroy request. This native operator procedure is a proposal, not authorization or a claim that production retirement has been rehearsed with the permanent XRD. Exercise it first on specifically authorized disposable state.
+
+1. **Identify and approve.** Record exact TS name/UID, immutable storageID, Workspace/backend identifier, retained PV/PVC-to-volume mappings, exact TrueNAS root/share/key names and current state/Transit identity. Review backup retention and restore requirements. Obtain explicit approval of the exact data to destroy. Keep TC and TS guards in place.
+2. **Drain while CSI works.** Stop target workloads and unmount specific volumes. Because fast-file uses Retain, PVC deletion alone does not destroy the dataset. For explicitly approved volumes only, use the native Kubernetes PV reclaim/Delete workflow and verify exact CSI-created datasets and exports are gone. Preserve data marked retained. Inspect the exact root/NFS subtree, snapshots and replication dependencies; stop if nonempty or unexpected. Never request recursive disposal just to clear a failed finalizer.
+3. **Retire trust.** Set TS access Detached, wait for the current Workspace to reconcile and verify old auth mount and login/session authorization are disabled. Keep the management issuer, generator, runtime policy, Workspace/state and Transit available. If also retiring compute, release TC guard and delete only the approved TC after detachment, not TS.
+4. **Prepare native encrypted destroy.** Pause only the target TS reconciliation and verify the pause so it cannot recreate or overwrite its Workspace during retirement. Use the exact existing Workspace/ProviderConfig/backend; review and temporarily remove prevent_destroy only for approved resources and use native Workspace Observe/Delete-only management policies, no Create/Update. Generate and inspect a native pinned OpenTofu destroy plan against the same encrypted backend; review exact resource addresses and zero create/update, without printing state/plan values or credentials. Never substitute an empty/different backend or recreate a Workspace to force cleanup.
+5. **Execute only after plan sign-off.** Delete the approved Workspace through its native provider finalizer. Verify external deletion success and exact TrueNAS dataset/share/user/group/privilege/key and driver KV metadata absence. If failure, retain TS guard, pause, Workspace/finalizers, state, issuer and encryption key; investigate and obtain approval for any changed plan. Never force-delete finalizers or bypass the provider.
+6. **Retire management trust and state.** Stop the matching ESO generator/ExternalSecret issuance, revoke scoped runtime sessions and verify no further issuance; retire exact role/policies through authorized provider or OpenBao API. Confirm backend state/locks are no longer required and retention is satisfied. Never enable Transit-key deletion or destroy it while any encrypted state/plan/backup depends on it; retain the key if needed. Irreversible key disposal requires separate explicit authorization. Only after verified cleanup release TS guard and delete the paused TS; verify remaining owned Kubernetes wrappers are gone. No custom controller or blanket cleanup.
 
 ## Operator bootstrap (reviewed, not run)
 
 The `storage-controller` and `storage-token-issuer` policies describe initial management trust in OpenBao's platform namespace. Bind narrowly to the existing trusted provider-vault-config service account and dedicated storage-token-issuer service account in `platform-tenants`, with correct management API audience, bounded TTL and no default policy. The short-lived Workspace role authorizes only its key, KV path and Kubernetes-auth configuration; the issuer may request only the named storage runtime roles. The permanent policies include the exact client self-lookup and mount metadata/tune reads needed by pinned clients during the rehearsal.
 
 Policy/role-writing is administrative authority even with prefixes. Review that trust and the use of the shared management provider runtime before enabling, and validate positive/negative permissions with native providers. The management-owned `truenas-storage-issuer` Secret in `platform-tenants` (username/api-key) must be provided out-of-band through the approved secret store; do not use a proof or root credential. Neither these roles nor an issuer Secret are created by this PR.
+
+## TrueNAS permission review (v25.10.5)
+
+The appliance's unauthenticated /api/docs/current/ advertises TrueNAS API v25.10.5. The pinned CSI v1.4.0 and TrueNAS OpenTofu provider v1.4.2 sources were reviewed; no live credentials or storage data were accessed.
+
+### Per-tenant CSI runtime identity
+
+| Role for our NFS StorageClass | Method/use |
+|---|---|
+| DATASET_WRITE | create/update/expand volumes; inherits DATASET_READ for lookup/list |
+| DATASET_DELETE | remove a volume whose reclaim policy authorizes deletion |
+| POOL_READ | mandatory default pool validation at driver startup |
+| ZFS_RESOURCE_READ | available capacity query |
+| SHARING_NFS_WRITE | create/delete exports; inherits SHARING_NFS_READ for lookup |
+
+The driver is multi-transport. v1.4.0 startup probes iSCSI portal/global basename and NVMe-oF port/global NQN even for NFS configuration; failures are explicitly nonfatal and deferred to actual protocol use. SHARING_ISCSI_GLOBAL_READ is therefore not required for the NFS data path and is removed from this proposed role. Do not grant iSCSI or NVMe write privileges or suppress denial diagnostics. Prior live proof used the old role set. Verify the narrower role against actual driver startup, capacity, NFS PVC create/read/write/expand/delete and worker replacement in the approved standard-XRD disposable proof. Review transport and snapshot privileges separately. The method-wide dataset permission limitation remains: role minimization is not dataset-level authorization.
+
+### Management provisioning issuer (not the CSI credential)
+
+| TrueNAS provider resource / method | Source-derived candidate atomic roles |
+|---|---|
+| dataset create/read/update | DATASET_WRITE (inherits DATASET_READ) |
+| dataset delete, separately authorized retirement only | DATASET_DELETE |
+| group and user create/read/update/delete | ACCOUNT_WRITE (inherits ACCOUNT_READ) |
+| privilege create/read/update/delete | PRIVILEGE_WRITE + PRIVILEGE_READ |
+| API key create/read/update/delete for another user | API_KEY_WRITE (inherits API_KEY_READ) |
+
+The pinned provider calls these CRUD methods; routine auth/version/job polling uses the documented auth/core methods. Its SCRAM probe falls back to legacy API-key auth on failure in 25.10. The role table is a source-derived candidate, **not a verified permanent credential**. Test exact login and operations with an authorized dedicated synthetic identity before commissioning an issuer. Do not silently substitute general admin/root credentials.
+
+The tagged 25.10.5 middleware role definition includes PRIVILEGE_WRITE in its own included-role list rather than PRIVILEGE_READ, and role expansion recursively processes included roles. This apparent release-specific role-expansion defect was identified in source, not reproduced on the appliance. Verify the candidate's login/permissions; stop and ask before any broader role workaround. No live account, role or key was created in this review.
+
+**Issuer trust:** API_KEY_WRITE authorizes managing keys of other users, and the reviewed privilege service accepts valid role names without a per-caller role-subset check. Consequently this issuer is effectively administrative authority despite a narrower nominal method set. It is not safely tenant-delegatable. Explicitly accept this management-plane trust before provisioning. Use a dedicated noninteractive platform identity, securely provision its Secret in platform-tenants, deny tenants access, audit and rotate/revoke it independently of CSI keys. Direct unrelated-method denials do not constrain an issuer able to mint broader credentials or assign privileges. Keep this authority inside trusted management orchestration for any future self-service implementation. No issuer, API key or new appliance privileges are installed by this PR.
+
+Sources: [CSI v1.4.0 driver startup](https://github.com/truenas/truenas-csi/blob/v1.4.0/pkg/driver/driver.go#L410-L489), [CSI storage calls](https://github.com/truenas/truenas-csi/blob/v1.4.0/pkg/client/storage.go), [CSI controller lifecycle](https://github.com/truenas/truenas-csi/blob/v1.4.0/pkg/driver/controller.go), [TrueNAS provider v1.4.2 resources](https://github.com/truenas/terraform-provider-truenas/tree/v1.4.2/internal/resources), [middleware 25.10.5 roles](https://github.com/truenas/middleware/blob/TS-25.10.5/src/middlewared/middlewared/role.py), [API-key privilege checks](https://github.com/truenas/middleware/blob/TS-25.10.5/src/middlewared/middlewared/plugins/api_key.py#L325-L343), [privilege validation](https://github.com/truenas/middleware/blob/TS-25.10.5/src/middlewared/middlewared/plugins/account_/privilege.py#L158-L213).
 
 ## Verification and rollout gates
 

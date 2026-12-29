@@ -425,7 +425,10 @@ spec:
                     name = "csi-{{ $id }}"
                     local_groups = [truenas_group.csi.gid]
                     web_shell = false
-                    roles = ["DATASET_WRITE", "DATASET_DELETE", "POOL_READ", "ZFS_RESOURCE_READ", "SHARING_NFS_WRITE", "SHARING_ISCSI_GLOBAL_READ"]
+                    # CSI 1.4.0 is multi-transport; this StorageClass offers only NFS.
+                    # iSCSI/NVMe startup discovery failures are nonfatal; do not grant
+                    # those privileges until an explicitly approved transport needs them.
+                    roles = ["DATASET_WRITE", "DATASET_DELETE", "POOL_READ", "ZFS_RESOURCE_READ", "SHARING_NFS_WRITE"]
                     lifecycle { prevent_destroy = true }
                   }
                   resource "truenas_user" "csi" {
@@ -465,7 +468,11 @@ spec:
                     backend = vault_auth_backend.tenant[0].path
                     kubernetes_host = var.tenant_host
                     kubernetes_ca_cert = var.tenant_ca
+                    # Do not use OpenBao's management-cluster CA/reviewer JWT for tenants.
                     disable_local_ca_jwt = true
+                    # OpenBao recommends disabling its deprecated issuer check: the exact
+                    # tenant API validates the JWT via TokenReview, with tenant CA,
+                    # audience and service-account bindings. See docs/auth/kubernetes/.
                     disable_iss_validation = true
                     lifecycle { replace_triggered_by = [vault_auth_backend.tenant] }
                   }
