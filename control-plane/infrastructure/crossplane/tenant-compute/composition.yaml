@@ -21,6 +21,7 @@ spec:
           template: |
             {{- $xr := .observed.composite.resource -}}
             {{- $spec := $xr.spec -}}
+            {{- if or (ne $xr.metadata.namespace "platform-tenants") (not (regexMatch "^[a-z]([-a-z0-9]{0,13}[a-z0-9])?$" $xr.metadata.name)) -}}{{ fail "TenantCompute requires platform-tenants and a valid 1-15 character tenant name" }}{{- end -}}
             {{- $cluster := getComposedResource . "cluster" -}}
             {{- $ready := false -}}
             {{- $progress := list -}}
@@ -75,6 +76,8 @@ spec:
                 gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" $ready | quote }}
               labels:
                 platform.sbrtech.xyz/networking: managed-cilium
+                platform.sbrtech.xyz/tenant-cluster: {{ $xr.metadata.name | quote }}
+                platform.sbrtech.xyz/integration: compute
             spec:
               clusterNetwork:
                 pods:

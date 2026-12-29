@@ -19,11 +19,22 @@ spec:
         inline:
           template: |
             {{- $xr := .observed.composite.resource -}}
-            {{- $id := $xr.metadata.name -}}
-            {{- $ns := $xr.metadata.namespace -}}
-            {{- if or (ne $ns "platform-tenant-storage") (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,18}[a-z0-9])?$" $id)) -}}{{ fail "TenantStorage is restricted to platform-tenant-storage and a <=20 character storage ID" }}{{- end -}}
-            {{- $name := printf "tenant-storage-%s" $id -}}
             {{- $clusterName := $xr.spec.clusterName -}}
+            {{- $id := $xr.spec.storageID -}}
+            {{- $ns := $xr.metadata.namespace -}}
+            {{- if or (ne $ns "platform-tenants") (not (regexMatch "^[a-z]([-a-z0-9]{0,13}[a-z0-9])?$" $id)) (ne $clusterName $xr.metadata.name) (ne $id $xr.metadata.name) -}}{{ fail "TenantStorage requires platform-tenants and matching valid name, clusterName and storageID" }}{{- end -}}
+            {{- $workspaceName := printf "%s-truenas-csi" $xr.metadata.name -}}
+            {{- $keyName := printf "%s-openbao-tofu-state-truenas-csi" $xr.metadata.name -}}
+            {{- $authName := printf "%s-openbao-tofu-auth-truenas-csi" $xr.metadata.name -}}
+            {{- $runtimeName := printf "%s-openbao-tofu-runtime-truenas-csi" $xr.metadata.name -}}
+            {{- $readerName := printf "%s-openbao-secret-reader-truenas-csi" $xr.metadata.name -}}
+            {{- $externalBase := printf "tenant-storage-%s" $id -}}
+            {{- $externalWorkspace := printf "%s-truenas-csi" $externalBase -}}
+            {{- $externalKey := printf "%s-openbao-tofu-state-truenas-csi" $externalBase -}}
+            {{- $externalRole := printf "%s-openbao-tofu-auth-truenas-csi" $externalBase -}}
+            {{- $externalRuntime := printf "%s-openbao-tofu-runtime-truenas-csi" $externalBase -}}
+            {{- $externalReader := printf "%s-openbao-secret-reader-truenas-csi" $externalBase -}}
+            {{- $authMount := printf "%s-k8s" $externalBase -}}
             {{- $rotation := get $xr.spec "rotation" | default "A" -}}
             {{- $active := ternary "b" "a" (or (eq $rotation "OverlapB") (eq $rotation "B")) -}}
             {{- $slots := ternary (list "a" "b") (list $active) (has $rotation (list "OverlapA" "OverlapB")) -}}
@@ -89,7 +100,7 @@ spec:
                 apiVersion: protection.crossplane.io/v1beta1
                 kind: Usage
                 namespace: {{ $xr.metadata.namespace }}
-                matchName: {{ printf "%s-tenantstorage-guard" $xr.metadata.name }}
+                matchName: {{ printf "%s-storage-guard" $xr.metadata.name }}
               capi:
                 apiVersion: cluster.x-k8s.io/v1beta2
                 kind: Cluster
@@ -112,9 +123,14 @@ spec:
             apiVersion: transit.vault.m.upbound.io/v1alpha1
             kind: SecretBackendKey
             metadata:
-              name: {{ $name }}
+              name: {{ $keyName }}
+              labels:
+                platform.sbrtech.xyz/tenant-cluster: {{ $clusterName | quote }}
+                platform.sbrtech.xyz/integration: truenas-csi
+                platform.sbrtech.xyz/workspace: {{ $workspaceName | quote }}
+                platform.sbrtech.xyz/storage-id: {{ $id | quote }}
               annotations:
-                crossplane.io/external-name: {{ printf "transit/keys/%s" $name }}
+                crossplane.io/external-name: {{ printf "transit/keys/%s" $externalKey }}
                 gotemplating.fn.crossplane.io/composition-resource-name: transit-key
                 gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" $ready.key | quote }}
             spec:
@@ -122,7 +138,7 @@ spec:
               providerConfigRef: {kind: ProviderConfig, name: storage-controller}
               forProvider:
                 backend: transit
-                name: {{ $name }}
+                name: {{ $externalKey }}
                 type: aes256-gcm96
                 exportable: false
                 allowPlaintextBackup: false
@@ -133,46 +149,56 @@ spec:
             apiVersion: vault.vault.m.upbound.io/v1alpha1
             kind: Policy
             metadata:
-              name: {{ $name }}-runtime
+              name: {{ $runtimeName }}
+              labels:
+                platform.sbrtech.xyz/tenant-cluster: {{ $clusterName | quote }}
+                platform.sbrtech.xyz/integration: truenas-csi
+                platform.sbrtech.xyz/workspace: {{ $workspaceName | quote }}
+                platform.sbrtech.xyz/storage-id: {{ $id | quote }}
               annotations:
-                crossplane.io/external-name: {{ $name }}-runtime
+                crossplane.io/external-name: {{ $externalRuntime }}
                 gotemplating.fn.crossplane.io/composition-resource-name: runtime-policy
                 gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" $ready.policy | quote }}
             spec:
               managementPolicies: [Observe, Create, Update]
               providerConfigRef: {kind: ProviderConfig, name: storage-controller}
               forProvider:
-                name: {{ $name }}-runtime
+                name: {{ $externalRuntime }}
                 policy: |
-                  path "transit/datakey/plaintext/{{ $name }}" { capabilities = ["update"] }
-                  path "transit/decrypt/{{ $name }}" { capabilities = ["update"] }
+                  path "transit/datakey/plaintext/{{ $externalKey }}" { capabilities = ["update"] }
+                  path "transit/decrypt/{{ $externalKey }}" { capabilities = ["update"] }
                   path "kv/data/tenants/{{ $id }}/driver" { capabilities = ["create", "read", "update"] }
                   path "kv/metadata/tenants/{{ $id }}/driver" { capabilities = ["read"] }
                   path "auth/token/lookup-self" { capabilities = ["read"] }
                   path "sys/mounts/kv" { capabilities = ["read"] }
                   path "sys/auth" { capabilities = ["read"] }
-                  path "sys/auth/{{ $name }}-k8s" { capabilities = ["create", "read", "update", "delete", "sudo"] }
-                  path "sys/auth/{{ $name }}-k8s/tune" { capabilities = ["read", "update", "sudo"] }
-                  path "sys/mounts/auth/{{ $name }}-k8s" { capabilities = ["read"] }
-                  path "sys/mounts/auth/{{ $name }}-k8s/tune" { capabilities = ["read"] }
-                  path "auth/{{ $name }}-k8s/config" { capabilities = ["create", "read", "update", "delete"] }
-                  path "auth/{{ $name }}-k8s/role/csi-reader" { capabilities = ["create", "read", "update", "delete"] }
+                  path "sys/auth/{{ $authMount }}" { capabilities = ["create", "read", "update", "delete", "sudo"] }
+                  path "sys/auth/{{ $authMount }}/tune" { capabilities = ["read", "update", "sudo"] }
+                  path "sys/mounts/auth/{{ $authMount }}" { capabilities = ["read"] }
+                  path "sys/mounts/auth/{{ $authMount }}/tune" { capabilities = ["read"] }
+                  path "auth/{{ $authMount }}/config" { capabilities = ["create", "read", "update", "delete"] }
+                  path "auth/{{ $authMount }}/role/csi-reader" { capabilities = ["create", "read", "update", "delete"] }
             ---
             {{- end }}
             {{- if or $guardReady $reader }}
             apiVersion: vault.vault.m.upbound.io/v1alpha1
             kind: Policy
             metadata:
-              name: {{ $name }}-reader
+              name: {{ $readerName }}
+              labels:
+                platform.sbrtech.xyz/tenant-cluster: {{ $clusterName | quote }}
+                platform.sbrtech.xyz/integration: truenas-csi
+                platform.sbrtech.xyz/workspace: {{ $workspaceName | quote }}
+                platform.sbrtech.xyz/storage-id: {{ $id | quote }}
               annotations:
-                crossplane.io/external-name: {{ $name }}-reader
+                crossplane.io/external-name: {{ $externalReader }}
                 gotemplating.fn.crossplane.io/composition-resource-name: reader-policy
                 gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" $ready.reader | quote }}
             spec:
               managementPolicies: [Observe, Create, Update]
               providerConfigRef: {kind: ProviderConfig, name: storage-controller}
               forProvider:
-                name: {{ $name }}-reader
+                name: {{ $externalReader }}
                 policy: |
                   path "kv/data/tenants/{{ $id }}/driver" { capabilities = ["read"] }
                   path "sys/mounts/kv" { capabilities = ["read"] }
@@ -182,17 +208,22 @@ spec:
             apiVersion: token.vault.m.upbound.io/v1alpha1
             kind: AuthBackendRole
             metadata:
-              name: {{ $name }}
+              name: {{ $authName }}
+              labels:
+                platform.sbrtech.xyz/tenant-cluster: {{ $clusterName | quote }}
+                platform.sbrtech.xyz/integration: truenas-csi
+                platform.sbrtech.xyz/workspace: {{ $workspaceName | quote }}
+                platform.sbrtech.xyz/storage-id: {{ $id | quote }}
               annotations:
-                crossplane.io/external-name: {{ $name }}
+                crossplane.io/external-name: {{ $externalRole }}
                 gotemplating.fn.crossplane.io/composition-resource-name: token-role
                 gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" $ready.role | quote }}
             spec:
               managementPolicies: [Observe, Create, Update]
               providerConfigRef: {kind: ProviderConfig, name: storage-controller}
               forProvider:
-                roleName: {{ $name }}
-                allowedPolicies: [{{ $name }}-runtime]
+                roleName: {{ $externalRole }}
+                allowedPolicies: [{{ $externalRuntime }}]
                 disallowedPolicies: [default]
                 orphan: true
                 renewable: false
@@ -203,15 +234,20 @@ spec:
             apiVersion: generators.external-secrets.io/v1alpha1
             kind: VaultDynamicSecret
             metadata:
-              name: {{ $name }}-session
+              name: {{ $authName }}
+              labels:
+                platform.sbrtech.xyz/tenant-cluster: {{ $clusterName | quote }}
+                platform.sbrtech.xyz/integration: truenas-csi
+                platform.sbrtech.xyz/workspace: {{ $workspaceName | quote }}
+                platform.sbrtech.xyz/storage-id: {{ $id | quote }}
               annotations:
                 gotemplating.fn.crossplane.io/composition-resource-name: generator
                 gotemplating.fn.crossplane.io/ready: "True"
             spec:
-              path: auth/token/create/{{ $name }}
+              path: auth/token/create/{{ $externalRole }}
               method: POST
               parameters:
-                policies: [{{ $name }}-runtime]
+                policies: [{{ $externalRuntime }}]
                 ttl: 60m
                 no_default_policy: true
               resultType: Auth
@@ -229,20 +265,29 @@ spec:
             apiVersion: external-secrets.io/v1
             kind: ExternalSecret
             metadata:
-              name: {{ $name }}-session
+              name: {{ $authName }}
+              labels:
+                platform.sbrtech.xyz/tenant-cluster: {{ $clusterName | quote }}
+                platform.sbrtech.xyz/integration: truenas-csi
+                platform.sbrtech.xyz/workspace: {{ $workspaceName | quote }}
+                platform.sbrtech.xyz/storage-id: {{ $id | quote }}
               annotations:
                 gotemplating.fn.crossplane.io/composition-resource-name: session
                 gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" $ready.token | quote }}
             spec:
               refreshInterval: 10m
               target:
-                name: {{ $name }}-session
+                name: {{ $authName }}
                 creationPolicy: Owner
                 template:
                   engineVersion: v2
                   metadata:
                     labels:
                       velero.io/exclude-from-backup: "true"
+                      platform.sbrtech.xyz/tenant-cluster: {{ $clusterName | quote }}
+                      platform.sbrtech.xyz/integration: truenas-csi
+                      platform.sbrtech.xyz/workspace: {{ $workspaceName | quote }}
+                      platform.sbrtech.xyz/storage-id: {{ $id | quote }}
                   data:
                     BAO_TOKEN: '{{ "{{ .client_token }}" }}'
               dataFrom:
@@ -250,14 +295,19 @@ spec:
                     generatorRef:
                       apiVersion: generators.external-secrets.io/v1alpha1
                       kind: VaultDynamicSecret
-                      name: {{ $name }}-session
+                      name: {{ $authName }}
             ---
             {{- end }}
             {{- if or (and $guardReady $ready.key $ready.policy $ready.reader $ready.role $ready.token) $workspace }}
             apiVersion: opentofu.m.upbound.io/v1beta1
             kind: ProviderConfig
             metadata:
-              name: {{ $name }}
+              name: {{ $workspaceName }}
+              labels:
+                platform.sbrtech.xyz/tenant-cluster: {{ $clusterName | quote }}
+                platform.sbrtech.xyz/integration: truenas-csi
+                platform.sbrtech.xyz/workspace: {{ $workspaceName | quote }}
+                platform.sbrtech.xyz/storage-id: {{ $id | quote }}
               annotations:
                 gotemplating.fn.crossplane.io/composition-resource-name: backend
                 gotemplating.fn.crossplane.io/ready: "True"
@@ -265,8 +315,8 @@ spec:
               configuration: |
                 terraform {
                   backend "kubernetes" {
-                    secret_suffix     = "{{ $name }}"
-                    namespace         = "platform-tenant-storage-state"
+                    secret_suffix     = "{{ $externalWorkspace }}"
+                    namespace         = "platform-tenant-state"
                     in_cluster_config = true
                   }
                 }
@@ -274,16 +324,21 @@ spec:
             apiVersion: opentofu.m.upbound.io/v1beta1
             kind: Workspace
             metadata:
-              name: {{ $name }}
+              name: {{ $workspaceName }}
+              labels:
+                platform.sbrtech.xyz/tenant-cluster: {{ $clusterName | quote }}
+                platform.sbrtech.xyz/integration: truenas-csi
+                platform.sbrtech.xyz/workspace: {{ $workspaceName | quote }}
+                platform.sbrtech.xyz/storage-id: {{ $id | quote }}
               annotations:
-                crossplane.io/external-name: {{ $name }}
+                crossplane.io/external-name: {{ $externalWorkspace }}
                 gotemplating.fn.crossplane.io/composition-resource-name: storage-workspace
                 gotemplating.fn.crossplane.io/ready: {{ ternary "True" "False" $ready.workspace | quote }}
                 platform.sbrtech.xyz/auth-cluster-uid: {{ $authUID | quote }}
                 platform.sbrtech.xyz/rotation: {{ $rotation | quote }}
             spec:
               managementPolicies: [Observe, Create, Update]
-              providerConfigRef: {kind: ProviderConfig, name: {{ $name }}}
+              providerConfigRef: {kind: ProviderConfig, name: {{ $workspaceName }}}
               forProvider:
                 source: Inline
                 inlineFormat: HCL
@@ -295,9 +350,9 @@ spec:
                   - name: BAO_NAMESPACE
                     value: platform
                   - name: BAO_TOKEN
-                    secretKeyRef: {name: {{ $name }}-session, key: BAO_TOKEN}
+                    secretKeyRef: {name: {{ $authName }}, key: BAO_TOKEN}
                   - name: VAULT_TOKEN
-                    secretKeyRef: {name: {{ $name }}-session, key: BAO_TOKEN}
+                    secretKeyRef: {name: {{ $authName }}, key: BAO_TOKEN}
                   # This is a deliberately uncreated operator-managed issuer Secret. Never
                   # use the old proof issuer automatically or expose its value to functions.
                   - name: TRUENAS_API_KEY
@@ -326,7 +381,7 @@ spec:
                     }
                     encryption {
                       key_provider "openbao" "storage" {
-                        key_name = "{{ $name }}"
+                        key_name = "{{ $externalKey }}"
                         transit_engine_path = "transit"
                       }
                       method "aes_gcm" "storage" { keys = key_provider.openbao.storage }
@@ -402,7 +457,7 @@ spec:
                   resource "vault_auth_backend" "tenant" {
                     count = var.cluster_uid != "" ? 1 : 0
                     type = "kubernetes"
-                    path = "{{ $name }}-k8s"
+                    path = "{{ $authMount }}"
                     lifecycle { replace_triggered_by = [terraform_data.cluster_identity] }
                   }
                   resource "vault_kubernetes_auth_backend_config" "tenant" {
@@ -422,7 +477,7 @@ spec:
                     bound_service_account_namespaces = ["platform-truenas-csi"]
                     audience = "https://kubernetes.default.svc.cluster.local"
                     alias_name_source = "serviceaccount_uid"
-                    token_policies = ["{{ $name }}-reader"]
+                    token_policies = ["{{ $externalReader }}"]
                     token_no_default_policy = true
                     token_ttl = 300
                     token_max_ttl = 300

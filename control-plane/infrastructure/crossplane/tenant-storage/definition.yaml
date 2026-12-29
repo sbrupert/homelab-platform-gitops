@@ -20,19 +20,32 @@ spec:
         openAPIV3Schema:
           type: object
           required: [spec]
+          x-kubernetes-validations:
+            - rule: self.metadata.name.matches('^[a-z]([-a-z0-9]{0,13}[a-z0-9])?$')
+              message: Resource names must be 1-15 lowercase letters, digits or hyphens, start with a letter and end alphanumeric.
+            - rule: self.spec.clusterName == self.metadata.name && self.spec.storageID == self.metadata.name
+              message: TenantStorage name, clusterName and storageID must match in the 1.0 administrative namespace.
           properties:
             spec:
               type: object
-              required: [clusterName, quotaGiB]
+              required: [clusterName, storageID, quotaGiB]
               properties:
                 clusterName:
                   description: Stable management-owned TenantCluster name in the same namespace.
                   type: string
-                  maxLength: 40
+                  maxLength: 15
                   pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
                   x-kubernetes-validations:
                     - rule: self == oldSelf
                       message: A storage identity cannot be reassigned to another cluster name.
+                storageID:
+                  description: Immutable, platform-controlled external identity. In 1.0 it equals the TenantStorage name; future tenant namespaces must preserve globally unique IDs.
+                  type: string
+                  maxLength: 15
+                  pattern: '^[a-z]([-a-z0-9]{0,13}[a-z0-9])?$'
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: The durable storage identity is immutable.
                 quotaGiB:
                   type: integer
                   minimum: 5

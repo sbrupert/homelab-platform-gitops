@@ -8,45 +8,77 @@ Make a normal new TenantCluster capable of receiving storage through native Cros
 
 - **TenantCluster** is the orchestration contract. It composes a TenantCompute with the same name in the same management namespace, and (optionally) references an independently declared TenantStorage via immutable `spec.storageRef`. Its storage profiles own cluster-specific delivery only; it never owns TenantStorage.
 - **TenantCompute** owns the existing CAPI ClusterClass-based Cluster, Kamaji control plane, worker machines, and management/shared SAN IPAM. Its interface and CAPI condition reporting reuse the original compute-only composition. Do not migrate an existing directly-owned CAPI Cluster by changing composition ownership: the wrapper rejects that legacy observed resource. Verify no existing TenantClusters need migration before rollout.
-- **TenantStorage** is declared by the platform operator in `platform-tenant-storage`, bound to one stable TenantCluster name. It owns the TrueNAS-specific encrypted Workspace, state backend identity, Transit key, dataset hierarchy/quota, and OpenBao driver credential. Future application credentials should have separate integration-specific state, not share this Workspace. A storage-enabled TenantCluster must be in the same namespace. A TenantCluster without storageRef still provisions compute with its own deletion guard.
-- Flux establishes TenantCompute before the TenantCluster wrapper. The separate storage API stage depends on the existing Crossplane, OpenBao and ESO configuration APIs. No storage instances are in Git. Its readiness is not a prerequisite for a compute-only tenant. Retain the storage stage/namespaces during rollback; do not prune a data-bearing API or XR.
-- For storage, Crossplane creates a non-exportable Transit key, exact runtime and reader policies, short-lived token role, management ESO generator/session, and then the encrypted OpenTofu Workspace. The backend lives in `platform-tenant-storage-state` with a stable suffix. OpenTofu provisions TrueNAS identities/datasets and writes only the driver credential to the exact OpenBao KV path. No management CSI connection Secret or plaintext state/plan is created. Runtime tokens are regenerated, not backed up.
+- **TenantStorage** is declared by the platform operator in `platform-tenants`, with the same name as its associated TenantCluster. Immutable `spec.storageID` is platform-admin assigned and equals the XR name in 1.0; external state, key, KV, auth and dataset identifiers derive from it, not compute UID or namespace. It owns the TrueNAS-specific encrypted Workspace, state backend identity, Transit key, dataset hierarchy/quota, and OpenBao driver credential. Future application credentials should have separate integration-specific state, not share this Workspace. All three XRs use the shared trusted management namespace; `storageRef`, when present, must match the TC name. A TenantCluster without storageRef still provisions compute with its own deletion guard.
+- Flux establishes the non-pruning shared `platform-tenants` namespace with TenantCompute before the TenantCluster wrapper. The separate storage API stage depends on the existing Crossplane, OpenBao and ESO configuration APIs. No storage instances are in Git. Its readiness is not a prerequisite for a compute-only tenant. Retain the storage stage/namespaces during rollback; do not prune a data-bearing API or XR.
+- For storage, Crossplane creates a non-exportable Transit key, exact runtime and reader policies, short-lived token role, management ESO generator/session, and then the encrypted OpenTofu Workspace. The backend lives in `platform-tenant-state` with a durable storage-ID-derived suffix. OpenTofu provisions TrueNAS identities/datasets and writes only the driver credential to the exact OpenBao KV path. No management CSI connection Secret or plaintext state/plan is created. Runtime tokens are regenerated, not backed up.
 - For an attached cluster, the Workspace validates the actual TC → Compute → CAPI ownership chain and the TC's storageRef before configuring Kubernetes auth for that CAPI UID and API endpoint. Only its CA certificate is injected via SecretKeyRef, not via a function payload. Changing the CAPI UID replaces auth trust; explicit detachment removes it while retaining storage. Verify auth removal before deleting compute.
 - The baseline Sveltos SAN policy must be valid before the tenant access ACL profile deploys. The wrapper observes actual owned SAN and ACL ClusterSummaries; all TenantClusters report security readiness and do not become Ready before this baseline. For attached storage it then progresses protected CSI namespace/base RBAC, ESO, SecretStore/ExternalSecret readiness, and CSI. It keeps observed profiles desired during dependency regressions and preserves the prior CSI spec if auth is unavailable. Storage readiness requires the current cluster identity, credential and all four owned Summary features.
 - NFS exports use the existing shared SAN CIDR (no dedicated pools or per-worker IPs). A platform-managed CiliumClusterwideNetworkPolicy denies workload endpoint egress to the entire SAN while leaving default-deny unchanged. Node-side CSI connectivity stays available. The baseline applies even to compute-only tenants, since workloads must not reach other SAN nodes or storage. Tenant ACLs/Kyverno prohibit hostNetwork, privileged/inline-NFS access and changes to protected platform policies. Verify datapath denial as well as policy Valid; a valid policy is not itself proof of packet enforcement.
+
+## Resource naming and identity
+
+The logical cluster, compute and storage XRs share a name (for example `prod-01`), not an ownership relationship. `TenantStorage.spec.clusterName` and immutable `spec.storageID` must equal that name; the optional `TenantCluster.spec.storageRef` likewise matches it. Only platform administrators can create or mutate these management objects. A future self-service boundary needs a globally unique platform-controlled external identity and tenant authorization before namespace separation; names and labels alone are not authorization.
+
+The 1–15 character lowercase cluster instance name constraint leaves room for derived labels, including Sveltos' longest `p--<name>-truenas-csi-secret-sync-capi-<name>` (63 characters). Start with a letter, end alphanumeric. Names are rejected rather than truncated. Use the same names across different kinds when they represent the same logical component; use role/function suffixes for distinct instances.
+
+Example resources in `platform-tenants`:
+
+| Integration | Kind(s) | Name |
+|---|---|---|
+| Crossplane/CAPI | TenantCluster, TenantCompute, TenantStorage, Cluster | `prod-01` |
+| Crossplane | Usage | `prod-01-cluster-guard`, `prod-01-storage-guard` |
+| Sveltos | ConfigMap + Profile | `prod-01-truenas-csi-base` |
+| Sveltos | Profile | `prod-01-eso` |
+| Sveltos | ConfigMap + Profile | `prod-01-truenas-csi-secret-sync` |
+| Sveltos | Profile | `prod-01-truenas-csi` |
+| OpenBao | SecretBackendKey | `prod-01-openbao-tofu-state-truenas-csi` |
+| OpenBao | AuthBackendRole | `prod-01-openbao-tofu-auth-truenas-csi` |
+| OpenBao | Policy | `prod-01-openbao-tofu-runtime-truenas-csi`, `prod-01-openbao-secret-reader-truenas-csi` |
+| ESO (management) | VaultDynamicSecret, ExternalSecret, Secret | `prod-01-openbao-tofu-auth-truenas-csi` |
+| OpenTofu | ProviderConfig, Workspace | `prod-01-truenas-csi` |
+
+OpenBao's actual role/key/policy names use the existing authorization prefix `tenant-storage-` and derive the remainder from immutable `storageID`. The Workspace backend suffix/external name is `tenant-storage-prod-01-truenas-csi`; the actual auth mount is `tenant-storage-prod-01-k8s`, and the driver KV path is `tenants/prod-01/driver`. This keeps the bootstrap ACLs unchanged; the per-Workspace policy grants the exact key, role and KV paths. Never broaden wildcard access for a display name. The `prod-01-eso` Profile only installs the current CSI-namespaced ESO; general tenant application secret delivery requires its own reviewed authorization design.
+
+Composed management resources carry `platform.sbrtech.xyz/tenant-cluster` and `platform.sbrtech.xyz/integration` labels; integration-specific resources also carry `platform.sbrtech.xyz/workspace` and durable TS resources carry `platform.sbrtech.xyz/storage-id`. These are discovery labels only, not a substitute for owner references, guards or authorization.
 
 ## Independent deletion protection
 
 Use native Crossplane namespaced `Usage` resources, separately declared and **not owned by either XR**. A guard is ready only when it matches the XR kind/name, is not deleting or owned, does not replay deletion, reports Ready, and the protected XR has Crossplane's in-use label. The compositions create no initial compute or storage resources without their respective ready guard. Removing a guard does not remove already composed resources; it merely allows a subsequent explicit XR deletion. Removing the TC guard does not unlock the TS.
 
-Declare the XRs plus the two guard objects in the trusted management namespace. Example guard definitions (names shown only to illustrate the contract; not applied by this repository):
+Declare the XRs plus the two guard objects in the trusted management namespace. For prod-01, set the TC optional storageRef to prod-01 and TS clusterName/storageID to prod-01 (plus desired quotaGiB and access). The operator-managed Usage guards are not composed. Example guard definitions (names shown only to illustrate the contract; not applied by this repository):
 
 ```yaml
 apiVersion: protection.crossplane.io/v1beta1
 kind: Usage
 metadata:
-  name: example-tenant-tenantcluster-guard
-  namespace: platform-tenant-storage
+  name: prod-01-cluster-guard
+  namespace: platform-tenants
+  labels:
+    platform.sbrtech.xyz/tenant-cluster: prod-01
+    platform.sbrtech.xyz/integration: lifecycle-guard
 spec:
   of:
     apiVersion: platform.sbrtech.xyz/v1alpha1
     kind: TenantCluster
     resourceRef:
-      name: example-tenant
+      name: prod-01
   reason: Protect tenant compute lifecycle from accidental deletion
   replayDeletion: false
 ---
 apiVersion: protection.crossplane.io/v1beta1
 kind: Usage
 metadata:
-  name: example-storage-tenantstorage-guard
-  namespace: platform-tenant-storage
+  name: prod-01-storage-guard
+  namespace: platform-tenants
+  labels:
+    platform.sbrtech.xyz/tenant-cluster: prod-01
+    platform.sbrtech.xyz/integration: lifecycle-guard
 spec:
   of:
     apiVersion: platform.sbrtech.xyz/v1alpha1
     kind: TenantStorage
     resourceRef:
-      name: example-storage
+      name: prod-01
   reason: Protect durable tenant data from accidental deletion
   replayDeletion: false
 ```
@@ -63,16 +95,33 @@ The operator must verify both guards are Ready and deletion dry-runs are rejecte
 
 ## Operator bootstrap (reviewed, not run)
 
-The `storage-controller` and `storage-token-issuer` policies describe initial management trust in OpenBao's platform namespace. Bind narrowly to the existing trusted provider-vault-config service account and dedicated storage-token-issuer service account, with correct management API audience, bounded TTL and no default policy. The short-lived Workspace role authorizes only its key, KV path and Kubernetes-auth configuration; the issuer may request only the named storage runtime roles. The permanent policies include the exact client self-lookup and mount metadata/tune reads needed by pinned clients during the rehearsal.
+The `storage-controller` and `storage-token-issuer` policies describe initial management trust in OpenBao's platform namespace. Bind narrowly to the existing trusted provider-vault-config service account and dedicated storage-token-issuer service account in `platform-tenants`, with correct management API audience, bounded TTL and no default policy. The short-lived Workspace role authorizes only its key, KV path and Kubernetes-auth configuration; the issuer may request only the named storage runtime roles. The permanent policies include the exact client self-lookup and mount metadata/tune reads needed by pinned clients during the rehearsal.
 
-Policy/role-writing is administrative authority even with prefixes. Review that trust and the use of the shared management provider runtime before enabling, and validate positive/negative permissions with native providers. The management-owned `truenas-storage-issuer` Secret (username/api-key) must be provided out-of-band through the approved secret store; do not use a proof or root credential. Neither these roles nor an issuer Secret are created by this PR.
+Policy/role-writing is administrative authority even with prefixes. Review that trust and the use of the shared management provider runtime before enabling, and validate positive/negative permissions with native providers. The management-owned `truenas-storage-issuer` Secret in `platform-tenants` (username/api-key) must be provided out-of-band through the approved secret store; do not use a proof or root credential. Neither these roles nor an issuer Secret are created by this PR.
 
 ## Verification and rollout gates
 
-The disposable rehearsal proved two tenants, native encrypted Workspace plus OpenBao/ESO/CSI, shared SAN deny with PVC read/write still working, separate native deletion guards, worker replacement and clean compute rebuild with retained storage. The permanent code is a separate revision; local native Crossplane 2.4.2 renders passed the guarded/unguarded lifecycle, owned-CAPI attachment, wrong-owner/detach, SAN/ACL readiness, staged CSI, dependency-regression, and legacy-ownership rejection cases. Kustomize builds and HCL parsing passed. A disposable local OpenBao 2.7.4 API exercise using the actual policies verified scoped controller key/policy/token-role creation, issuer token minting, runtime wrap/unwrap, KV access, mount/tune reads and detachment, and representative unrelated-path denials. These establish composition and policy behavior, not deployment. The proof used preconfigured temporary bootstrap roles, so dynamic permanent controller policy/role provisioning must be verified before real use. Before merging: review the API contracts, SAN→ACL dependency, bootstrap scope and rollback; check no existing directly-owned TC would be migrated. After separately approved merge/bootstrap: validate the exact standard XRDs with a disposable tenant, including actual Usage labels, ordering and Cilium datapath, controller permission/schema/auth, retained state and PVC read/write, rotation/detach/reattach, negative access and cleanup. No live application, merge or reconciliation was performed for this change.
+The disposable rehearsal proved two tenants, native encrypted Workspace plus OpenBao/ESO/CSI, shared SAN deny with PVC read/write still working, separate native deletion guards, worker replacement and clean compute rebuild with retained storage. The permanent code is a separate revision; local native Crossplane 2.4.2 renders passed the guarded/unguarded lifecycle, owned-CAPI attachment, wrong-owner/detach, SAN/ACL readiness, staged CSI, dependency-regression, and legacy-ownership rejection cases. Kustomize builds and HCL parsing passed. A disposable local OpenBao 2.7.4 API exercise using the actual policies verified scoped controller key/policy/token-role creation, issuer token minting, runtime wrap/unwrap, KV access, mount/tune reads and detachment, and representative unrelated-path denials. These establish composition and policy behavior, not deployment. The proof used preconfigured temporary bootstrap roles, so dynamic permanent controller policy/role provisioning must be verified before real use. Before merging: review the API contracts, SAN→ACL dependency, bootstrap scope and rollback; check no existing directly-owned TC would be migrated. After separately approved merge/bootstrap: validate the exact standard XRDs with a disposable tenant, including actual Usage labels, ordering and Cilium datapath, controller permission/schema/auth, retained state and PVC read/write, rotation/detach/reattach, negative access and cleanup. No live application, merge or reconciliation was performed for this change. After merging, verify the management API rejects tenant identities attempting to create/modify/delete/attach TC/TS/Usage.
+
+### Naming revision verification
+
+The naming revision was validated using the pinned Crossplane 2.4.2 render engine and function-go-templating 0.13.0, with synthetic fixtures outside Git. Render each of the three compositions against the function manifest and supplied observed/required-resource fixture sets:
+
+```sh
+crossplane render "$XR_FIXTURE" "$COMPOSITION" \
+  control-plane/infrastructure/crossplane/functions/function-go-templating.yaml \
+  --crossplane-image=xpkg.crossplane.io/crossplane/crossplane:v2.4.2 \
+  --observed-resources "$OBSERVED_FIXTURES" --required-resources "$REQUIRED_FIXTURES"
+```
+
+Omit observed/required arguments for empty fixtures. Check names, namespace, exact owner UID and guard matches, stage presence/readiness, discovery labels, backend state suffix, ExternalSecret/generator/role/policy/key references, and no-Delete management policies. Test a maximum-length name, invalid/mismatched names, no guards, invalid guard, no SAN, auth regression, detach and wrong-owner. Use only an isolated Kubernetes API for schema checks: install the exact XRDs using Crossplane 2.4.2, verify generated CRDs Established, then `kubectl --kubeconfig "$DISPOSABLE_CONFIG" create --dry-run=server --validate=strict -f "$XR_FIXTURE"` and reject mutation of storageID. Confirm maximum-length summary labels are accepted.
+
+Local validation passed these native render assertions, generated-CRD server-side admission (Kubernetes 1.36.4), namespace/Kustomize builds, HCL parsing, and native ESO 3.0.0 CRD dry runs for both management and tenant objects. Use the provider's native OpenBao Kubernetes auth `path` field for SecretStore; the VaultDynamicSecret generator still uses `mountPath`. Local OpenBao 2.7.4 verified unchanged bootstrap prefix ACLs with the new external names, permitted issuance/wrap/unwrap, exact KV/mount access, read-only CSI retrieval and unrelated-path denials, including the longest accepted cluster name. These are isolated tests only; exact revised standard XRD reconciliation and workload datapath require approved live proof.
 
 ## Version-specific sources
 
 - [Crossplane 2.4.2 composition runtime](https://github.com/crossplane/crossplane/blob/v2.4.2/internal/controller/apiextensions/composite/composition_functions.go), [go-templating 0.13.0 extra resources](https://github.com/crossplane-contrib/function-go-templating/tree/v0.13.0), [provider-opentofu 1.1.11](https://github.com/upbound/provider-opentofu/tree/v1.1.11), [OpenTofu 1.10.0 encryption](https://github.com/opentofu/opentofu/blob/v1.10.0/website/docs/language/state/encryption.mdx), [provider-vault 4.1.2 resources](https://github.com/upbound/provider-vault/tree/v4.1.2/examples-generated/namespaced).
 - [Sveltos 1.16.0 readiness source](https://github.com/projectsveltos/addon-controller/blob/v1.16.0/controllers/profile_utils.go), [summary naming](https://github.com/projectsveltos/addon-controller/blob/v1.16.0/lib/clusterops/clustersummary.go), [ESO 3.0.0 chart](https://github.com/external-secrets/external-secrets/tree/v3.0.0/deploy/charts/external-secrets), [cert-controller default RBAC](https://github.com/external-secrets/external-secrets/blob/v3.0.0/deploy/charts/external-secrets/templates/cert-controller-rbac.yaml), [TrueNAS CSI 1.4.0 parameters](https://github.com/truenas/truenas-csi/tree/v1.4.0), [in-cluster IPAM v1.1.1](https://github.com/kubernetes-sigs/cluster-api-ipam-provider-in-cluster/tree/v1.1.1).
 - [Crossplane 2.4 Usage protection](https://docs.crossplane.io/v2.4/managed-resources/usages/), [2.4.2 Usage controller](https://github.com/crossplane/crossplane/blob/v2.4.2/internal/controller/protection/usage/reconciler.go), [Sveltos 1.16.0 health API](https://github.com/projectsveltos/libsveltos/blob/v1.16.0/api/v1beta1/common_types.go), [Cilium 1.20.2 policy API](https://github.com/cilium/cilium/blob/v1.20.2/pkg/policy/api/rule.go).
+
+- [Kubernetes CEL validation](https://kubernetes.io/docs/tasks/extend-kubernetes/custom-resources/custom-resource-definitions/#validation-rules), [labels](https://kubernetes.io/docs/concepts/overview/working-with-objects/labels/), [Crossplane 2.4 external identifiers](https://docs.crossplane.io/v2.4/managed-resources/managed-resources/), [OpenBao policy matching](https://openbao.org/docs/concepts/policies/), [ESO 3.0.0 OpenBaoKubernetesAuth schema](https://external-secrets.io/v3.0.0/api/spec/#openbaokubernetesauth).
