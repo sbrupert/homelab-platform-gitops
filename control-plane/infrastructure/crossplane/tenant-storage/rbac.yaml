@@ -1,0 +1,88 @@
+# The Crossplane v2 informer cache lists/watches kinds cluster-wide even when
+# the function requests resources in its own namespace. No added Secret access.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: crossplane-observe-tenant-storage-dependencies
+  labels:
+    rbac.crossplane.io/aggregate-to-crossplane: "true"
+rules:
+  - apiGroups: [config.projectsveltos.io]
+    resources: [profiles]
+    verbs: [get, list, watch]
+  - apiGroups: [platform.sbrtech.xyz]
+    resources: [tenantstorages, tenantclusters, tenantcomputes]
+    verbs: [get, list, watch]
+  - apiGroups: [external-secrets.io]
+    resources: [externalsecrets]
+    verbs: [get, list, watch]
+  - apiGroups: [generators.external-secrets.io]
+    resources: [vaultdynamicsecrets]
+    verbs: [get, list, watch]
+---
+# Writes for non-provider resources are confined to the trusted management
+# namespace. No tenant workload identity is bound to these permissions.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: crossplane-tenant-storage-compose
+  namespace: platform-tenants
+rules:
+  - apiGroups: [config.projectsveltos.io]
+    resources: [profiles, profiles/finalizers]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [external-secrets.io]
+    resources: [externalsecrets, externalsecrets/finalizers]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [generators.external-secrets.io]
+    resources: [vaultdynamicsecrets, vaultdynamicsecrets/finalizers]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, list, watch, create, update, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: crossplane-tenant-storage-compose
+  namespace: platform-tenants
+subjects:
+  - kind: ServiceAccount
+    name: crossplane
+    namespace: crossplane-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: crossplane-tenant-storage-compose
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: storage-token-issuer
+  namespace: platform-tenants
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: eso-storage-tokenrequest
+  namespace: platform-tenants
+rules:
+  - apiGroups: [""]
+    resources: [serviceaccounts/token]
+    resourceNames: [storage-token-issuer]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: eso-storage-tokenrequest
+  namespace: platform-tenants
+subjects:
+  - kind: ServiceAccount
+    name: external-secrets
+    namespace: external-secrets
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: eso-storage-tokenrequest

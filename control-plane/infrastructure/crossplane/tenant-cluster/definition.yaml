@@ -21,12 +21,59 @@ spec:
           type: object
           required:
             - spec
+          x-kubernetes-validations:
+            - rule: self.metadata.name.matches('^[a-z]([-a-z0-9]{0,13}[a-z0-9])?$')
+              message: Resource names must be 1-15 lowercase letters, digits or hyphens, start with a letter and end alphanumeric.
+            - rule: '!has(self.spec.storage.ref) || self.spec.storage.ref == self.metadata.name'
+              message: TenantCluster storage.ref must match its own name.
           properties:
             spec:
               type: object
               required:
                 - managementIPv4Config
+              x-kubernetes-validations:
+                - rule: has(self.storage.ref) == has(oldSelf.storage.ref) && (!has(self.storage.ref) || self.storage.ref == oldSelf.storage.ref)
+                  message: Changing storage identity on an existing TenantCluster requires an explicit migration.
+                - rule: self.storage.enabled == oldSelf.storage.enabled
+                  message: Changing storage provisioning mode requires replacing the TenantCluster deliberately.
+                - rule: self.storage.fastQuotaGiB == oldSelf.storage.fastQuotaGiB && self.storage.bulkQuotaGiB == oldSelf.storage.bulkQuotaGiB
+                  message: Initial pool quotas are immutable on TenantCluster; manage subsequent quota increases on TenantStorage.
+                - rule: self.storage.enabled || !has(self.storage.ref)
+                  message: A compute-only TenantCluster cannot reference storage.
+                - rule: oldSelf.hasValue() || self.deletionProtection
+                  optionalOldSelf: true
+                  message: New TenantClusters must enable deletion protection; false is reserved for deliberate retirement.
               properties:
+                storage:
+                  description: Durable tenant storage creation or attachment.
+                  type: object
+                  default: {}
+                  properties:
+                    enabled:
+                      description: Provision or attach durable storage by default; false creates compute only.
+                      type: boolean
+                      default: true
+                    fastQuotaGiB:
+                      description: Initial SSD pool quota for new storage; ignored for an existing reference or compute-only. Grow the quota on TenantStorage.
+                      type: integer
+                      minimum: 5
+                      maximum: 1024
+                      default: 100
+                    bulkQuotaGiB:
+                      description: Initial bulk pool quota for new storage; ignored for an existing reference or compute-only. Grow the quota on TenantStorage.
+                      type: integer
+                      minimum: 5
+                      maximum: 1024
+                      default: 100
+                    ref:
+                      description: Omit to create storage named for this cluster; explicitly specify the same name to attach existing retained storage only.
+                      type: string
+                      maxLength: 15
+                      pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+                deletionProtection:
+                  description: True protects an active cluster. False initiates retirement and automatically detaches storage trust before releasing the guard wrapper. The operator must still explicitly remove the actual Usage.
+                  type: boolean
+                  default: true
                 managementIPv4Config:
                   type: object
                   description: >-
@@ -81,6 +128,23 @@ spec:
             status:
               type: object
               properties:
+                deletionProtected: {type: boolean}
+                retirementReady: {type: boolean}
+                securityReady: {type: boolean}
+                storage:
+                  type: object
+                  properties:
+                    name: {type: string}
+                    access: {type: string}
+                    deletionProtected: {type: boolean}
+                    detachedReady: {type: boolean}
+                    reason: {type: string}
+                    credentialReady: {type: boolean}
+                    baseReady: {type: boolean}
+                    esoReady: {type: boolean}
+                    secretReady: {type: boolean}
+                    csiReady: {type: boolean}
+                    ready: {type: boolean}
                 steps:
                   type: array
                   description: >-

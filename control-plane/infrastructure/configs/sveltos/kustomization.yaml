@@ -4,4 +4,5 @@ resources:
   - gateway-api-crds.yaml
   - cilium.yaml
   - kyverno.yaml
+  - tenant-san-boundary.yaml
   - tenant-acl.yaml

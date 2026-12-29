@@ -1,0 +1,87 @@
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: tenantstorages.platform.sbrtech.xyz
+spec:
+  scope: Namespaced
+  group: platform.sbrtech.xyz
+  names:
+    kind: TenantStorage
+    plural: tenantstorages
+  defaultCompositionRef:
+    name: tenant-storage-truenas-v1
+  enforcedCompositionRef:
+    name: tenant-storage-truenas-v1
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          x-kubernetes-validations:
+            - rule: self.metadata.name.matches('^[a-z]([-a-z0-9]{0,13}[a-z0-9])?$')
+              message: Resource names must be 1-15 lowercase letters, digits or hyphens, start with a letter and end alphanumeric.
+            - rule: self.spec.clusterName == self.metadata.name && self.spec.storageID == self.metadata.name
+              message: TenantStorage name, clusterName and storageID must match in the 1.0 administrative namespace.
+          properties:
+            spec:
+              type: object
+              required: [clusterName, storageID, fastQuotaGiB, bulkQuotaGiB]
+              properties:
+                clusterName:
+                  description: Stable management-owned TenantCluster name in the same namespace.
+                  type: string
+                  maxLength: 15
+                  pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: A storage identity cannot be reassigned to another cluster name.
+                storageID:
+                  description: Immutable, platform-controlled external identity. In 1.0 it equals the TenantStorage name; future tenant namespaces must preserve globally unique IDs.
+                  type: string
+                  maxLength: 15
+                  pattern: '^[a-z]([-a-z0-9]{0,13}[a-z0-9])?$'
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: The durable storage identity is immutable.
+                fastQuotaGiB:
+                  description: SSD pool quota on the durable tenant parent dataset, shared by child datasets.
+                  type: integer
+                  minimum: 5
+                  maximum: 1024
+                  x-kubernetes-validations:
+                    - rule: self >= oldSelf
+                      message: Shrinking a data-bearing fast quota requires an explicit retirement or migration procedure.
+                bulkQuotaGiB:
+                  description: Bulk pool quota on the durable tenant parent dataset, shared by child datasets.
+                  type: integer
+                  minimum: 5
+                  maximum: 1024
+                  x-kubernetes-validations:
+                    - rule: self >= oldSelf
+                      message: Shrinking a data-bearing bulk quota requires an explicit retirement or migration procedure.
+                access:
+                  description: Independent platform security lock. Detached disables cluster authentication regardless of TenantCluster request, preserving storage and state; Attached allows the matching TenantCluster to request trust.
+                  type: string
+                  enum: [Detached, Attached]
+                  default: Detached
+                rotation:
+                  description: Stage overlapping keys, verify ESO and CSI rollout, then remove the old key. Switch between overlap stages to recover without deleting either key.
+                  type: string
+                  enum: [A, OverlapB, B, OverlapA]
+                  default: A
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf || (oldSelf == 'A' && self == 'OverlapB') || (oldSelf == 'OverlapB' && (self == 'B' || self == 'OverlapA')) || (oldSelf == 'B' && self == 'OverlapA') || (oldSelf == 'OverlapA' && (self == 'A' || self == 'OverlapB'))
+                      message: Credential rotation must use the explicit overlap phases; either overlap may switch to the other before retiring a key.
+            status:
+              type: object
+              properties:
+                storageID: {type: string}
+                deletionProtected: {type: boolean}
+                storageReady: {type: boolean}
+                authClusterUID: {type: string}
+                authReady: {type: boolean}
+                activeSlot: {type: string}
+                reason: {type: string}

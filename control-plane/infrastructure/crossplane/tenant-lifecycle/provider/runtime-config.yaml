@@ -1,0 +1,24 @@
+apiVersion: pkg.crossplane.io/v1beta1
+kind: DeploymentRuntimeConfig
+metadata:
+  name: tenant-lifecycle
+spec:
+  serviceAccountTemplate:
+    metadata:
+      name: tenant-lifecycle
+  deploymentTemplate:
+    spec:
+      selector: {}
+      template:
+        spec:
+          containers:
+            - name: package-runtime
+              env:
+                # SSA uses PATCH even with Observe/Create. The client-side
+                # create path lets the target Role prohibit update and delete.
+                - name: ENABLE_SERVER_SIDE_APPLY
+                  value: "false"
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 128Mi

@@ -20,3 +20,4 @@ spec:
     - mounts.vault.vault.m.upbound.io
     - policies.vault.vault.m.upbound.io
     - secretbackendkeys.transit.vault.m.upbound.io
+    - authbackendroles.token.vault.m.upbound.io

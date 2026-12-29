@@ -1,0 +1,52 @@
+# The SAN is intentionally a shared node-only network. Deny its entire CIDR
+# to Cilium-managed workload endpoints without imposing a new default-deny.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: platform-tenant-san-boundary
+  namespace: projectsveltos
+data:
+  san-deny.yaml: |
+    apiVersion: cilium.io/v2
+    kind: CiliumClusterwideNetworkPolicy
+    metadata:
+      name: platform-deny-workload-san
+      labels:
+        platform.sbrtech.xyz/security-boundary: san
+    spec:
+      endpointSelector: {}
+      enableDefaultDeny:
+        ingress: false
+        egress: false
+      egressDeny:
+        - toCIDR: [10.0.5.0/24]
+---
+apiVersion: config.projectsveltos.io/v1beta1
+kind: ClusterProfile
+metadata:
+  name: platform-tenant-san-boundary
+spec:
+  clusterSelector:
+    matchLabels:
+      platform.sbrtech.xyz/networking: managed-cilium
+  dependsOn:
+    - platform-cilium
+  syncMode: Continuous
+  policyRefs:
+    - kind: ConfigMap
+      namespace: projectsveltos
+      name: platform-tenant-san-boundary
+      deploymentType: Remote
+  validateHealths:
+    - name: workload-san-policy-valid
+      featureID: Resources
+      group: cilium.io
+      version: v2
+      kind: CiliumClusterwideNetworkPolicy
+      labelFilters:
+        - key: platform.sbrtech.xyz/security-boundary
+          operation: Equal
+          value: san
+      evaluateCEL:
+        - name: valid
+          rule: 'resource.metadata.name == "platform-deny-workload-san" && (has(resource.status) && has(resource.status.conditions) && resource.status.conditions.exists(c, c.type == "Valid" && c.status == "True"))'

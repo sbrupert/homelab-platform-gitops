@@ -1,0 +1,7 @@
+# Backend objects and locks deliberately outlive either composite.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-tenant-state
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled

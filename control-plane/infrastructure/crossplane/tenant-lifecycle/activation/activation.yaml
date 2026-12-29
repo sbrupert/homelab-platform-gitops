@@ -1,0 +1,8 @@
+apiVersion: apiextensions.crossplane.io/v1alpha1
+kind: ManagedResourceActivationPolicy
+metadata:
+  name: tenant-lifecycle
+spec:
+  # Activate only the namespaced Object API; no cluster-scoped Objects.
+  activate:
+    - objects.kubernetes.m.crossplane.io
