@@ -376,8 +376,8 @@ spec:
                     secretKeyRef: {name: {{ $authName }}, key: BAO_TOKEN}
                   - name: VAULT_TOKEN
                     secretKeyRef: {name: {{ $authName }}, key: BAO_TOKEN}
-                  # This is a deliberately uncreated operator-managed issuer Secret. Never
-                  # use the old proof issuer automatically or expose its value to functions.
+                  # ESO syncs the dedicated buildout-managed issuer into platform-tenants.
+                  # Keep issuer credentials out of tenant clusters and composition functions.
                   - name: TRUENAS_API_KEY
                     secretKeyRef: {name: truenas-storage-issuer, key: api-key}
                   - name: TRUENAS_USERNAME
